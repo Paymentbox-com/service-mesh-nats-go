@@ -30,7 +30,7 @@ func okSubscriber(ctx context.Context, m mesh.Message) error               { ret
 // timeout keeps a request or publish that never gets an answer from holding
 // a test for the 30s default.
 func testConfig(url string) mesh.Config {
-	cfg := mesh.Config{mesh.DeploymentGroupKey: "test", RequestTimeoutKey: "2s"}
+	cfg := mesh.Config{mesh.DeploymentGroupKey: "test", RequestTimeoutKey: "2000"}
 	if url != "" {
 		cfg[URLKey] = url
 	}

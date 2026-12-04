@@ -56,7 +56,7 @@ func TestNew_BadAckPolicy(t *testing.T) {
 }
 
 func TestNew_BadAckWait(t *testing.T) {
-	err := newWithSubscriberMetadata(t, map[string]string{StreamKey: "S", AckWaitKey: "120"})
+	err := newWithSubscriberMetadata(t, map[string]string{StreamKey: "S", AckWaitKey: "120s"})
 	if !errors.Is(err, ErrBadConfig) {
 		t.Fatalf("want ErrBadConfig, got %v", err)
 	}
@@ -79,21 +79,21 @@ func TestNew_BadMaxDeliverConfig(t *testing.T) {
 }
 
 func TestNew_BadBackoff(t *testing.T) {
-	err := newWithSubscriberMetadata(t, map[string]string{StreamKey: "S", BackoffKey: "1s,soon"})
+	err := newWithSubscriberMetadata(t, map[string]string{StreamKey: "S", BackoffKey: "1000,soon"})
 	if !errors.Is(err, ErrBadConfig) {
 		t.Fatalf("want ErrBadConfig, got %v", err)
 	}
 }
 
 func TestNew_BackoffNotShorterThanMaxDeliver(t *testing.T) {
-	err := newWithSubscriberMetadata(t, map[string]string{StreamKey: "S", BackoffKey: "1s,2s,3s", MaxDeliverKey: "3"})
+	err := newWithSubscriberMetadata(t, map[string]string{StreamKey: "S", BackoffKey: "1000,2000,3000", MaxDeliverKey: "3"})
 	if !errors.Is(err, ErrBadConfig) {
 		t.Fatalf("want ErrBadConfig, got %v", err)
 	}
 }
 
 func TestNew_BadNakDelay(t *testing.T) {
-	err := newWithSubscriberMetadata(t, map[string]string{StreamKey: "S", NakDelayKey: "-1s"})
+	err := newWithSubscriberMetadata(t, map[string]string{StreamKey: "S", NakDelayKey: "-1"})
 	if !errors.Is(err, ErrBadConfig) {
 		t.Fatalf("want ErrBadConfig, got %v", err)
 	}
@@ -122,11 +122,8 @@ func TestNew_BadConsumerInactiveThreshold(t *testing.T) {
 
 func TestNew_BadPullSetting(t *testing.T) {
 	bad := map[string]string{
-		PullMaxMessagesKey:       "0",
-		PullMaxBytesKey:          "lots",
-		PullThresholdMessagesKey: "-1",
-		PullExpiryKey:            "30",
-		PullHeartbeatKey:         "-5s",
+		PullExpiryKey:    "30s",
+		PullHeartbeatKey: "-5",
 	}
 	for key, v := range bad {
 		t.Run(key, func(t *testing.T) {
@@ -151,7 +148,7 @@ func TestNew_BadPullSettingConfig(t *testing.T) {
 func TestStart_PullSettingOutsideNatsLimits(t *testing.T) {
 	url := startServer(t)
 	createStream(t, url, "EVENTS", "test.event")
-	md := map[string]string{StreamKey: "EVENTS", PullExpiryKey: "500ms"}
+	md := map[string]string{StreamKey: "EVENTS", PullExpiryKey: "500"}
 	r := newRuntime(t, testConfig(url), nil, []mesh.Subscriber{{Target: eventTarget, Metadata: md, Handler: okSubscriber}})
 	if err := r.Start(context.Background()); !errors.Is(err, jetstream.ErrInvalidOption) {
 		t.Fatalf("want jetstream.ErrInvalidOption, got %v", err)
@@ -161,6 +158,25 @@ func TestStart_PullSettingOutsideNatsLimits(t *testing.T) {
 func TestRequest_StreamOption(t *testing.T) {
 	c := testClient(t, testConfig(startServer(t)))
 	_, err := c.Request(context.Background(), mesh.Message{Target: echoTarget}, map[string]string{StreamKey: "S"})
+	if !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("want ErrInvalidRequest, got %v", err)
+	}
+}
+
+func TestRequest_TimeoutNotMoreThanOffset(t *testing.T) {
+	c := testClient(t, testConfig(startServer(t)))
+	for _, timeout := range []string{"50", "40"} {
+		opts := map[string]string{RequestTimeoutKey: timeout, DeadlineOffsetKey: "50"}
+		_, err := c.Request(context.Background(), mesh.Message{Target: echoTarget}, opts)
+		if !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("%s=%s: want ErrInvalidRequest, got %v", RequestTimeoutKey, timeout, err)
+		}
+	}
+}
+
+func TestRequest_BadDeadlineOffset(t *testing.T) {
+	c := testClient(t, testConfig(startServer(t)))
+	_, err := c.Request(context.Background(), mesh.Message{Target: echoTarget}, map[string]string{DeadlineOffsetKey: "-1"})
 	if !errors.Is(err, ErrBadConfig) {
 		t.Fatalf("want ErrBadConfig, got %v", err)
 	}
@@ -173,18 +189,15 @@ func TestStart_SubscriberWithEveryOption(t *testing.T) {
 		StreamKey:                    "EVENTS",
 		CreateConsumerKey:            "true",
 		AckPolicyKey:                 "explicit",
-		AckWaitKey:                   "10s",
+		AckWaitKey:                   "10000",
 		MaxDeliverKey:                "4",
-		BackoffKey:                   "1s, 2s,3s",
-		NakDelayKey:                  "1s",
+		BackoffKey:                   "1000, 2000,3000",
+		NakDelayKey:                  "1000",
 		MaxAckPendingKey:             "20",
 		DeliverPolicyKey:             "new",
-		ConsumerInactiveThresholdKey: "1h",
-		PullMaxMessagesKey:           "10",
-		PullMaxBytesKey:              "1048576",
-		PullThresholdMessagesKey:     "5",
-		PullExpiryKey:                "10s",
-		PullHeartbeatKey:             "2s",
+		ConsumerInactiveThresholdKey: "3600000",
+		PullExpiryKey:                "10000",
+		PullHeartbeatKey:             "2000",
 	}
 	startRuntime(t, testConfig(url), nil, []mesh.Subscriber{{Target: eventTarget, ConsumerGroup: "audit", Metadata: md, Handler: okSubscriber}})
 

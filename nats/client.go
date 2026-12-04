@@ -19,6 +19,7 @@ import (
 // Client and subscribes on its connection; the runtime's Stop closes it.
 type Client struct {
 	requestTimeout time.Duration
+	deadlineOffset time.Duration
 	serviceMap     mesh.ServiceMap
 
 	mu     sync.Mutex // guards nc, js, and closed
@@ -52,7 +53,7 @@ func NewClient(cfg mesh.Config, serviceMap mesh.ServiceMap) (*Client, error) {
 		nc.Close()
 		return nil, err
 	}
-	return &Client{requestTimeout: s.requestTimeout, serviceMap: serviceMap, nc: nc, js: js}, nil
+	return &Client{requestTimeout: s.requestTimeout, deadlineOffset: s.deadlineOffset, serviceMap: serviceMap, nc: nc, js: js}, nil
 }
 
 // ServiceMap returns the map given to NewClient. The client does not
@@ -65,13 +66,19 @@ func (c *Client) ServiceMap() mesh.ServiceMap {
 //
 // Settings are opts over msg.Target's Metadata. The request is bounded by
 // the request timeout or ctx's deadline, whichever comes first.
-// RequestTimeoutKey in the settings overrides the configured request timeout
-// for this call, and StreamKey returns ErrBadConfig. Expiry
-// of the request timeout is reported as natsio.ErrTimeout, and a deadline or
-// cancellation on ctx as ctx's own error.
+// RequestTimeoutKey and DeadlineOffsetKey in the settings override the
+// configured values for this call, and StreamKey returns ErrInvalidRequest.
+// Expiry of the request timeout is reported as natsio.ErrTimeout, and a
+// deadline or cancellation on ctx as ctx's own error.
+//
+// A request whose request timeout is no more than its deadline offset
+// returns ErrInvalidRequest. A request with a deadline offset whose ctx
+// leaves no more time than the offset returns natsio.ErrTimeout. Neither is
+// sent.
 //
 // The request carries mesh.TimeoutKey, set to the time left before that
-// bound in whole milliseconds. mesh.MessageIDKey is copied to Nats-Msg-Id.
+// bound in whole milliseconds, and mesh.DeadlineOffsetKey, set to the
+// deadline offset. mesh.MessageIDKey is copied to Nats-Msg-Id.
 func (c *Client) Request(ctx context.Context, msg mesh.Message, opts map[string]string) (mesh.Message, error) {
 	if err := checkKind(msg.Target, mesh.KindRoute, "Request"); err != nil {
 		return mesh.Message{}, err
@@ -82,25 +89,44 @@ func (c *Client) Request(ctx context.Context, msg mesh.Message, opts map[string]
 	}
 	opts = mergeSettings(msg.Target.Metadata, opts)
 	if v := opts[StreamKey]; v != "" {
-		return mesh.Message{}, fmt.Errorf("%w: %s=%q applies to topic targets only", ErrBadConfig, StreamKey, v)
+		return mesh.Message{}, fmt.Errorf("%w: %s=%q applies to topic targets only", ErrInvalidRequest, StreamKey, v)
 	}
 	timeout, err := durationSetting(opts, RequestTimeoutKey, c.requestTimeout)
 	if err != nil {
 		return mesh.Message{}, err
 	}
-	nc, err := c.connection()
+	offset, err := offsetSetting(opts, DeadlineOffsetKey, c.deadlineOffset)
+	if err != nil {
+		return mesh.Message{}, err
+	}
+	if timeout <= offset {
+		return mesh.Message{}, fmt.Errorf("%w: %s=%d is no more than %s=%d", ErrInvalidRequest,
+			RequestTimeoutKey, timeout.Milliseconds(), DeadlineOffsetKey, offset.Milliseconds())
+	}
+	nc, _, err := c.connections()
 	if err != nil {
 		return mesh.Message{}, err
 	}
 
 	ctx, cancel, wait := boundContext(ctx, timeout)
 	defer cancel()
+	// timeout is more than offset here, so wait is no more than offset only
+	// when ctx's deadline comes first and leaves too little time. The
+	// handler's deadline would then fall before the request reaches it, so
+	// the request is not sent. This happens when a deadline is passed down a
+	// chain of requests, after work before the call, or across retries under
+	// one ctx.
+	if offset > 0 && wait <= offset {
+		return mesh.Message{}, fmt.Errorf("%w: %dms left is no more than %s=%d", natsio.ErrTimeout,
+			wait.Milliseconds(), DeadlineOffsetKey, offset.Milliseconds())
+	}
 
 	h := outgoingHeader(msg.Metadata)
 	if h == nil {
 		h = natsio.Header{}
 	}
 	h.Set(mesh.TimeoutKey, strconv.FormatInt(wait.Milliseconds(), 10))
+	h.Set(mesh.DeadlineOffsetKey, strconv.FormatInt(offset.Milliseconds(), 10))
 
 	reply, err := nc.RequestMsgWithContext(ctx, &natsio.Msg{
 		Subject: subj,
@@ -174,12 +200,12 @@ func (c *Client) Publish(ctx context.Context, msg mesh.Message, opts map[string]
 	return nil
 }
 
-// Conn returns the client's connection, in every state. Closing or draining
-// it directly ends the client, and for a client a Runtime was built from, the
-// runtime's subscriptions and consumers. Request and Publish on a client
-// whose connection was closed this way return the nats.go error, not
+// Connection returns the client's connection, in every state. Closing or
+// draining it directly ends the client, and for a client a Runtime was built
+// from, the runtime's subscriptions and consumers. Request and Publish on a
+// client whose connection was closed this way return the nats.go error, not
 // ErrClosed.
-func (c *Client) Conn() *natsio.Conn {
+func (c *Client) Connection() *natsio.Conn {
 	return c.nc
 }
 
@@ -237,12 +263,6 @@ func (c *Client) Close() error {
 		c.nc.Close()
 	}
 	return nil
-}
-
-// connection returns the open connection, or ErrClosed after Close.
-func (c *Client) connection() (*natsio.Conn, error) {
-	nc, _, err := c.connections()
-	return nc, err
 }
 
 // connections returns the open connection and its JetStream context, or

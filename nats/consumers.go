@@ -105,17 +105,18 @@ func (c *jsConsumer) deadline(arrival time.Time, delivered uint64) time.Time {
 }
 
 // consume opens a JetStream subscriber's consumer and starts consuming it
-// with the subscriber's pull settings. From then on nats.go pulls messages
-// in batches and hands each one to receive, which can happen before consume
-// returns. It must run under r.mu, because it copies r.handlerCtx into the
-// consumer so its handlers never read r.handlerCtx themselves.
+// with the subscriber's pull settings, each pull sized by the runtime's
+// concurrency, which is the size of r.sem. From then on nats.go pulls
+// messages in batches and hands each one to receive, which can happen before
+// consume returns. It must run under r.mu, because it copies r.handlerCtx
+// into the consumer so its handlers never read r.handlerCtx themselves.
 func (r *Runtime) consume(ctx context.Context, js jetstream.JetStream, b *subscription) (*jsConsumer, error) {
 	c, err := openConsumer(ctx, js, b)
 	if err != nil {
 		return nil, err
 	}
 	c.ctx = r.handlerCtx
-	opts := append(b.js.pull.consumeOpts(), jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
+	opts := append(b.js.pull.consumeOpts(cap(r.sem)), jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
 		r.consumeError(c, err)
 	}))
 	c.cc, err = c.consumer.Consume(func(m jetstream.Msg) { r.receive(c, m) }, opts...)

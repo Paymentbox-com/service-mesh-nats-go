@@ -270,7 +270,7 @@ func (r *Runtime) Stop(ctx context.Context) error {
 // flushOnStop flushes the client's connection so the server has every reply
 // and ack, unless the client was closed directly.
 func (r *Runtime) flushOnStop(ctx context.Context) {
-	nc, err := r.client.connection()
+	nc, _, err := r.client.connections()
 	if err != nil {
 		return
 	}

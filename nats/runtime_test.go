@@ -125,7 +125,7 @@ func TestRequest_Timeouts(t *testing.T) {
 	t.Cleanup(func() { close(release) })
 
 	cfg := testConfig(url)
-	cfg[RequestTimeoutKey] = "100ms"
+	cfg[RequestTimeoutKey] = "100"
 	c := testClient(t, cfg)
 
 	_, err := c.Request(context.Background(), mesh.Message{Target: echoTarget}, nil)
@@ -134,7 +134,7 @@ func TestRequest_Timeouts(t *testing.T) {
 	}
 
 	start := time.Now()
-	_, err = c.Request(context.Background(), mesh.Message{Target: echoTarget}, map[string]string{RequestTimeoutKey: "300ms"})
+	_, err = c.Request(context.Background(), mesh.Message{Target: echoTarget}, map[string]string{RequestTimeoutKey: "300"})
 	if !errors.Is(err, natsio.ErrTimeout) || time.Since(start) < 250*time.Millisecond {
 		t.Fatalf("per-call timeout: want natsio.ErrTimeout after ~300ms, got %v after %s", err, time.Since(start))
 	}

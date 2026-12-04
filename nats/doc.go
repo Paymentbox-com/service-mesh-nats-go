@@ -1,4 +1,6 @@
-// Package nats implements the mesh contract over NATS using nats.go.
+// Package nats implements the mesh contract over NATS using nats.go. It
+// follows the Service Mesh NATS API Specification,
+// https://github.com/Paymentbox-com/service-mesh-nats-api.
 //
 // # Targets
 //
@@ -10,12 +12,15 @@
 // # Configuration
 //
 // A mesh.Config is parsed at construction. NewClient reads the connection
-// keys URLKey, NameKey, ConnectTimeoutKey, and RequestTimeoutKey. New reads
+// keys URLKey, NameKey, ConnectTimeoutKey, RequestTimeoutKey, and
+// DeadlineOffsetKey. New reads
 // mesh.DeploymentGroupKey, which is required, ConcurrencyKey, MaxDeliverKey,
-// and the pull keys such as PullMaxMessagesKey. Each constructor ignores the
-// other's keys, so one Config can be given to both.
-// A value that does not parse yields ErrBadConfig. A logger is passed to New
-// as WithLogger.
+// and the pull keys PullExpiryKey and PullHeartbeatKey. Each constructor
+// ignores the other's keys, so one Config can be given to both.
+// Every duration is a whole number of milliseconds, such as "250". A value
+// that does not parse yields ErrBadConfig, and so does a DeadlineOffsetKey
+// that is not less than RequestTimeoutKey. A logger is passed to New as
+// WithLogger.
 //
 // # Metadata
 //
@@ -24,11 +29,15 @@
 //
 //   - mesh.HandlerErrorKey on a reply when an endpoint handler fails.
 //   - mesh.TimeoutKey on each request, in whole milliseconds until the
-//     request's bound.
+//     request's deadline.
+//   - mesh.DeadlineOffsetKey on each request, set to its DeadlineOffsetKey
+//     setting in whole milliseconds.
 //   - mesh.DeadlineKey on a request that carries mesh.TimeoutKey, set to its
-//     arrival time plus the timeout, and on a JetStream delivery from an
-//     acking consumer, set to when the server sends it again. The endpoint
-//     or subscriber handler's context carries the same deadline.
+//     arrival time plus the timeout, minus mesh.DeadlineOffsetKey when it
+//     parses, and on a JetStream delivery from an acking consumer, set to
+//     when the server sends it again. It is in UTC RFC 3339 with nine
+//     fractional digits. The endpoint or subscriber handler's context
+//     carries the same deadline.
 //   - mesh.DeliveryAttemptKey on a JetStream delivery.
 //   - mesh.MessageIDKey, which is one field with Nats-Msg-Id. On a sent
 //     message mesh.MessageIDKey wins, and on a message handed to a handler
@@ -45,6 +54,12 @@
 // the pull keys, the runtime's Config comes before the default. Endpoint and
 // Subscriber settings are read at construction. StreamKey and the other
 // JetStream options configure a JetStream subscriber.
+//
+// Request reads RequestTimeoutKey, DeadlineOffsetKey, and StreamKey. A
+// request is not sent, and Request returns ErrInvalidRequest, when StreamKey
+// is set or RequestTimeoutKey is no more than DeadlineOffsetKey. When ctx's
+// deadline comes first and leaves no more time than DeadlineOffsetKey, the
+// request is not sent and Request returns nats.ErrTimeout.
 //
 // # Delivery
 //
@@ -79,7 +94,7 @@
 //
 // Handlers run on their own goroutines, at most ConcurrencyKey at once across
 // all endpoints and subscribers. Beyond that, deliveries wait in nats.go's pending buffer.
-// A JetStream subscriber's buffer holds up to PullMaxMessagesKey messages.
+// A JetStream subscriber's buffer holds up to ConcurrencyKey messages.
 //
 // # Lifecycle
 //
@@ -108,5 +123,6 @@
 //
 // Transport errors from nats.go are returned unchanged, most often
 // nats.ErrNoResponders when nothing serves a target and nats.ErrTimeout when
-// the request timeout fires.
+// the request timeout fires. ErrInvalidRequest is returned for a request
+// whose settings do not allow it to be sent.
 package nats
