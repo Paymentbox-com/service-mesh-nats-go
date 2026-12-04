@@ -15,7 +15,8 @@ module, so they build with the current checkout and need no setup.
 | `streams` | Creates, inspects, and deletes streams and consumers. |
 
 `serve` and `send` take the settings the library reads as repeatable
-`key=value` flags, one flag for each place a setting can live:
+`key=value` flags, one flag for each place a setting can live. Durations in
+settings are whole numbers of milliseconds, such as `request_timeout=2000`.
 
 | Flag | Sets | Read by |
 |---|---|---|
@@ -65,7 +66,7 @@ The checks below run from the repository root in terminals 2 and 3. Each
 # terminal 2
 go run ./docs/runbooks/cmd/serve -kind route -subject demo.echo
 # terminal 3
-go run ./docs/runbooks/cmd/send -kind route -subject demo.echo -cfg request_timeout=2s
+go run ./docs/runbooks/cmd/send -kind route -subject demo.echo -cfg request_timeout=2000
 go run ./docs/runbooks/cmd/send -kind route -subject demo.echo -deadline 500ms
 ```
 
@@ -73,16 +74,50 @@ Terminal 3 prints `reply "echo: hello 1" metadata map[Served-By:<pid>]` both
 times. Terminal 2 shows what the handler received:
 
 ```
-    Mesh-Deadline: 2026-11-03T15:49:01.06138-07:00
+    Mesh-Deadline: 2026-12-04T21:10:32.051386000Z
+    Mesh-Deadline-Offset: 0
     Mesh-Timeout: 2000
-    context deadline: 2026-11-03T15:49:01.06138-07:00 (in 2s)
+    context deadline: 2026-12-04T14:10:32.051386-07:00 (in 2s)
 ...
+    Mesh-Deadline: 2026-12-04T21:10:30.560762000Z
+    Mesh-Deadline-Offset: 0
     Mesh-Timeout: 499
-    context deadline: ... (in 499ms)
+    context deadline: 2026-12-04T14:10:30.560762-07:00 (in 499ms)
 ```
 
 The second request's context deadline comes sooner than `request_timeout`, so
-it bounds the request and sets `Mesh-Timeout`.
+it sets the request's deadline and `Mesh-Timeout`. `Mesh-Deadline` is in UTC,
+and `serve` prints the context deadline in local time.
+
+### The Deadline Offset
+
+```sh
+# terminal 2
+go run ./docs/runbooks/cmd/serve -kind route -subject demo.echo
+# terminal 3
+go run ./docs/runbooks/cmd/send -kind route -subject demo.echo -cfg deadline_offset=50
+go run ./docs/runbooks/cmd/send -kind route -subject demo.echo -cfg deadline_offset=600 -deadline 500ms
+go run ./docs/runbooks/cmd/send -kind route -subject demo.echo -set request_timeout=50 -set deadline_offset=50
+go run ./docs/runbooks/cmd/send -kind route -subject demo.echo -cfg request_timeout=50 -cfg deadline_offset=50
+```
+
+The first gets a reply. Terminal 2 shows the handler's deadline 50ms earlier
+than the default `request_timeout` of 30000:
+
+```
+    Mesh-Deadline: 2026-12-04T21:11:00.560160000Z
+    Mesh-Deadline-Offset: 50
+    Mesh-Timeout: 30000
+    context deadline: 2026-12-04T14:11:00.56016-07:00 (in 29.95s)
+```
+
+The other three are not sent, and terminal 2 prints nothing for them:
+
+| Command | Prints |
+|---|---|
+| `-cfg deadline_offset=600 -deadline 500ms` | `nats.ErrTimeout after 0s`, because the context leaves no more time than the offset |
+| `-set request_timeout=50 -set deadline_offset=50` | `nats.ErrInvalidRequest: nats: invalid request: request_timeout=50 is no more than deadline_offset=50` |
+| `-cfg request_timeout=50 -cfg deadline_offset=50` | `NewClient: nats: bad configuration value: deadline_offset="50" must be less than request_timeout="50"` |
 
 ### Where request_timeout Is Read From
 
@@ -90,11 +125,11 @@ it bounds the request and sets `Mesh-Timeout`.
 # terminal 2
 go run ./docs/runbooks/cmd/serve -kind route -subject demo.slow -work 3s
 # terminal 3
-go run ./docs/runbooks/cmd/send -kind route -subject demo.slow -target request_timeout=500ms
-go run ./docs/runbooks/cmd/send -kind route -subject demo.slow -target request_timeout=500ms -set request_timeout=4s
+go run ./docs/runbooks/cmd/send -kind route -subject demo.slow -target request_timeout=500
+go run ./docs/runbooks/cmd/send -kind route -subject demo.slow -target request_timeout=500 -set request_timeout=4000
 ```
 
-The first prints `nats.ErrTimeout after 502ms`, because the target's setting
+The first prints `nats.ErrTimeout after 501ms`, because the target's setting
 applies. The second prints a reply after about 3s, because the per-call
 option outranks the target.
 
@@ -115,7 +150,7 @@ go run ./docs/runbooks/cmd/send -kind route -subject demo.fail -set stream=X
 | Nothing serving | `nats.ErrNoResponders` |
 | `-fail 1`, first request | `HandlerError "failing call 1 of 1 on purpose"` |
 | `-fail 1`, second request | `reply "echo: hello 2"` |
-| `-set stream=X` | `nats.ErrBadConfig: ... stream="X" applies to topic targets only` |
+| `-set stream=X` | `nats.ErrInvalidRequest: nats: invalid request: stream="X" applies to topic targets only` |
 
 ## Core Consumer Groups
 
@@ -141,16 +176,17 @@ three instances.
 Each of these exits right away with `nats.ErrBadConfig` and the key and value.
 
 ```sh
-go run ./docs/runbooks/cmd/send -cfg request_timeout=soon
+go run ./docs/runbooks/cmd/send -cfg request_timeout=5s
 go run ./docs/runbooks/cmd/serve -cfg concurrency=many
 go run ./docs/runbooks/cmd/serve -cfg max_deliver=0
 go run ./docs/runbooks/cmd/serve -set stream=DEMO_CREATED -set ack_policy=all
 go run ./docs/runbooks/cmd/serve -group none -set stream=DEMO_CREATED -set create_consumer=false
-go run ./docs/runbooks/cmd/serve -cfg pull_expiry=soon
-go run ./docs/runbooks/cmd/serve -set stream=DEMO_CREATED -set pull_max_messages=0
+go run ./docs/runbooks/cmd/serve -cfg pull_expiry=30s
 ```
 
-For example, the fourth prints
+For example, the first prints
+`NewClient: nats: bad configuration value: request_timeout="5s" must be a positive whole number of milliseconds such as "5000"`,
+and the fourth prints
 `New: nats: bad configuration value: ack_policy="all" must be "double", "explicit", or "none"`.
 
 ## Streams
@@ -203,7 +239,7 @@ ack that never comes:
 # terminal 2
 go run ./docs/runbooks/cmd/serve -subject demo.listen
 # terminal 3
-go run ./docs/runbooks/cmd/send -subject demo.listen -set stream=NOPE -set request_timeout=1s
+go run ./docs/runbooks/cmd/send -subject demo.listen -set stream=NOPE -set request_timeout=1000
 ```
 
 It prints `nats.ErrTimeout after 1.001s`.
@@ -228,7 +264,7 @@ earlier checks published.
 
 ```sh
 # terminal 2
-go run ./docs/runbooks/cmd/serve -group audit -set stream=DEMO_CREATED -set ack_wait=10s -fail 1
+go run ./docs/runbooks/cmd/serve -group audit -set stream=DEMO_CREATED -set ack_wait=10000 -fail 1
 # terminal 3
 go run ./docs/runbooks/cmd/send -set stream=DEMO_CREATED -md Mesh-Message-Id=abc
 ```
@@ -241,12 +277,13 @@ JetStream consumer "audit" on stream "DEMO_CREATED": ack_policy=AckExplicit ack_
 ```
 
 `max_deliver=5` comes from the runtime's default, and the 7-day
-`inactive_threshold` is the named-group default. The first call fails and is
-nacked, and the message comes again right away:
+`inactive_threshold` is the named-group default. `max_ack_pending=1000` is the
+server's default, because the runtime sends none when it is unset. The first
+call fails and is nacked, and the message comes again right away:
 
 ```
 call 1: payload "hello 1"
-    Mesh-Deadline: 2026-11-03T15:48:54.823665-07:00
+    Mesh-Deadline: 2026-12-04T21:11:12.585701000Z
     Mesh-Delivery-Attempt: 1
     Mesh-Message-Id: abc
     Mesh-Nats-Consumer: audit
@@ -254,12 +291,12 @@ call 1: payload "hello 1"
     Mesh-Nats-Num-Pending: 0
     Mesh-Nats-Stream: DEMO_CREATED
     Mesh-Nats-Stream-Sequence: 1
-    Mesh-Nats-Timestamp: 2026-11-03T15:48:44.823405-07:00
+    Mesh-Nats-Timestamp: 2026-12-04T21:11:02.585355000Z
     Nats-Expected-Stream: DEMO_CREATED
     Nats-Msg-Id: abc
-    context deadline: 2026-11-03T15:48:54.823665-07:00 (in 10s)
+    context deadline: 2026-12-04T14:11:12.585701-07:00 (in 10s)
 call 1: returning an error
-ERROR nats: subscriber handler failed subject=demo.created stream=DEMO_CREATED error="failing call 1 of 1 on purpose"
+ERROR nats: subscriber handler failed subject=demo.created stream=DEMO_CREATED delivery_attempt=1 error="failing call 1 of 1 on purpose"
 call 2: payload "hello 1"
     Mesh-Delivery-Attempt: 2
     ...
@@ -341,7 +378,7 @@ consumer, as described under
 ```sh
 # terminal 2
 go run ./docs/runbooks/cmd/serve -group retry -set stream=DEMO_CREATED -set deliver_policy=new \
-  -set max_deliver=3 -set nak_delay=1s -fail 99
+  -set max_deliver=3 -set nak_delay=1000 -fail 99
 # terminal 3
 go run ./docs/runbooks/cmd/send -set stream=DEMO_CREATED
 ```
@@ -356,7 +393,7 @@ its deadline, so it shows with a handler that runs past its deadline:
 ```sh
 # terminal 2
 go run ./docs/runbooks/cmd/serve -group bo -set stream=DEMO_CREATED -set deliver_policy=new \
-  -set backoff=2s,10s -set max_deliver=3 -work 30s -ignore-ctx -drain 1s
+  -set backoff=2000,10000 -set max_deliver=3 -work 30s -ignore-ctx -drain 1s
 # terminal 3
 go run ./docs/runbooks/cmd/send -set stream=DEMO_CREATED
 ```
@@ -367,11 +404,11 @@ again 2s after the first delivery and 10s after the second, while the earlier
 handlers are still running:
 
 ```
-17:02:35 call 1: payload "hello 1"
+14:11:16 call 1: payload "hello 1"
     Mesh-Delivery-Attempt: 1
-17:02:37 call 2: payload "hello 1"
+14:11:18 call 2: payload "hello 1"
     Mesh-Delivery-Attempt: 2
-17:02:47 call 3: payload "hello 1"
+14:11:28 call 3: payload "hello 1"
     Mesh-Delivery-Attempt: 3
 ```
 
@@ -406,7 +443,7 @@ acks. The second is an ordered consumer:
 
 ```
 consumer group: none
-JetStream consumer "v69cCq8dEN2sSbaIs3MDTF_1" on stream "DEMO_CREATED": ack_policy=AckNone ack_wait=0s max_deliver=-1 backoff=[] max_ack_pending=0 deliver_policy=all inactive_threshold=5m0s
+JetStream consumer "S86bx4buz5i5kCqJLwyivB_1" on stream "DEMO_CREATED": ack_policy=AckNone ack_wait=0s max_deliver=-1 backoff=[] max_ack_pending=0 deliver_policy=all inactive_threshold=5m0s
 ```
 
 With `deliver_policy=all` it replays the whole stream, and its handlers get no
@@ -417,12 +454,12 @@ for both commands.
 
 ```sh
 go run ./docs/runbooks/cmd/streams add-consumer DEMO_CREATED billing demo.created
-go run ./docs/runbooks/cmd/serve -group billing -set stream=DEMO_CREATED -set create_consumer=false -set ack_wait=5s
+go run ./docs/runbooks/cmd/serve -group billing -set stream=DEMO_CREATED -set create_consumer=false -set ack_wait=5000
 go run ./docs/runbooks/cmd/serve -group nobody -set stream=DEMO_CREATED -set create_consumer=false
 ```
 
 The first `serve` prints `ack_wait=1m0s`, which is the consumer's own setting,
-because the runtime ignores `-set ack_wait=5s` for a consumer it doesn't
+because the runtime ignores `-set ack_wait=5000` for a consumer it doesn't
 create. The second exits with
 `Start: nats: API error: code=404 err_code=10014 description=consumer not found`.
 
@@ -437,51 +474,50 @@ The first consumes from `DEMO_CREATED`, because the subscriber's own setting
 outranks the target's. The second exits with
 `Start: nats: API error: code=404 err_code=10059 description=stream not found`.
 
-### Pull Settings
+### Pulls Sized by concurrency
 
-The pull settings decide how many messages a subscriber takes from its
-consumer before its handlers are ready for them. With a handler that holds
-the only slot, that number shows as ack pending, because the server counts
-every message the subscriber has taken as unacked.
+A subscriber's pulls are sized by `concurrency`, so it takes only a few more
+messages from its consumer than its handlers can run. With handlers that hold
+every slot, the messages it has taken show as ack pending, because the server
+counts every message the subscriber has taken as unacked.
 
 ```sh
 # terminal 2
-go run ./docs/runbooks/cmd/serve -group pull -set stream=DEMO_CREATED -set deliver_policy=new \
-  -cfg concurrency=1 -work 60s -set ack_wait=60s -drain 1s
+go run ./docs/runbooks/cmd/serve -group pull1 -set stream=DEMO_CREATED -set deliver_policy=new \
+  -cfg concurrency=1 -work 60s -set ack_wait=60000 -drain 1s
 # terminal 3
 go run ./docs/runbooks/cmd/send -set stream=DEMO_CREATED -n 20
 go run ./docs/runbooks/cmd/streams consumers DEMO_CREATED
 ```
 
-With nats.go's default of 500, the subscriber takes all 20:
+With `concurrency=1`, the subscriber takes 2 of the 20:
 
 ```
-consumer "pull": pending 0, ack pending 20, redelivered 0, ...
+consumer "pull1": pending 18, ack pending 2, redelivered 0, ...
 ```
 
 Ctrl-C in terminal 2, then repeat with a new `-group` name for each line
-below, adding its flags to the `serve` command:
+below, using its flags in place of `-cfg concurrency=1`:
 
-| `serve` flags | Ack pending |
-|---|---|
-| `-set pull_max_messages=3` | 3 |
-| `-cfg pull_max_messages=3` | 3 |
-| `-target pull_max_messages=4` | 4 |
-| `-cfg pull_max_messages=3 -set pull_max_messages=5` | 5 |
-| `-set pull_max_bytes=1000` | 7 or 8, as many messages as fit in 1000 bytes |
-| `-set pull_max_messages=4 -set pull_threshold_messages=4` | 5 |
-| `-set pull_expiry=2s -set pull_heartbeat=1s` | 20 |
+| `serve` flags | Handlers running | Ack pending |
+|---|---|---|
+| `-cfg concurrency=1` | 1 | 2 |
+| `-cfg concurrency=2` | 2 | 4 |
+| `-cfg concurrency=4` | 4 | 7 |
+| `-cfg concurrency=1 -set pull_expiry=2000 -set pull_heartbeat=1000` | 1 | 2 |
 
-The runtime configuration's value applies when the subscriber sets none, and
-the subscriber's own value outranks it. With the threshold equal to the
-batch, the subscriber pulls again as soon as the first message is handed
-off, so it takes one more. Every `serve` exits on Ctrl-C after its 1s drain.
+Ack pending counts the messages whose handlers are running, one message
+waiting for a free slot, and the messages nats.go still holds in its buffer.
+The subscriber pulls again only when fewer than half of `concurrency`,
+rounded up, are still owed. `pull_expiry` and `pull_heartbeat` change how
+long a pull lasts, not how many messages it asks for. Every `serve` exits on
+Ctrl-C after its 1s drain.
 
 nats.go checks the limits of the pull settings when `Start` begins pulling:
 
 ```sh
-go run ./docs/runbooks/cmd/serve -group pull-bad -set stream=DEMO_CREATED -set pull_expiry=500ms
-go run ./docs/runbooks/cmd/serve -group pull-bad -set stream=DEMO_CREATED -set pull_heartbeat=20s
+go run ./docs/runbooks/cmd/serve -group pull-bad -set stream=DEMO_CREATED -set pull_expiry=500
+go run ./docs/runbooks/cmd/serve -group pull-bad -set stream=DEMO_CREATED -set pull_heartbeat=20000
 ```
 
 They exit with

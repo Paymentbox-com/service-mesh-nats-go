@@ -3,6 +3,8 @@ package nats
 import (
 	"fmt"
 	"log/slog"
+	"math"
+	"regexp"
 	"runtime"
 	"strconv"
 	"time"
@@ -13,11 +15,11 @@ import (
 )
 
 // Configuration keys this package reads from a mesh.Config. Every value is a
-// string. NewClient reads URLKey, NameKey, ConnectTimeoutKey, and
-// RequestTimeoutKey. New reads mesh.DeploymentGroupKey, ConcurrencyKey,
-// MaxDeliverKey, and the pull keys such as PullMaxMessagesKey.
-// Each constructor ignores the other's keys, so one Config can be given to
-// both.
+// string. NewClient reads URLKey, NameKey, ConnectTimeoutKey,
+// RequestTimeoutKey, and DeadlineOffsetKey. New reads
+// mesh.DeploymentGroupKey, ConcurrencyKey, MaxDeliverKey, and the pull keys
+// PullExpiryKey and PullHeartbeatKey. Each constructor ignores the other's
+// keys, so one Config can be given to both.
 const (
 	// URLKey is the NATS server URL or a comma-separated list. Default
 	// natsio.DefaultURL.
@@ -26,17 +28,25 @@ const (
 	// NameKey is the connection name reported to the server. Optional.
 	NameKey = "name"
 
-	// ConnectTimeoutKey bounds the initial connection, as a Go duration
-	// string such as "5s". Default "5s".
+	// ConnectTimeoutKey bounds the initial connection, in whole
+	// milliseconds such as "5000". Default "5000".
 	ConnectTimeoutKey = "connect_timeout"
 
 	// RequestTimeoutKey bounds a Request, and the wait for a JetStream
-	// publish ack, as a Go duration string. Default "30s". A context deadline
+	// publish ack, in whole milliseconds. Default "30000". A context deadline
 	// that comes sooner bounds the call instead. Also read from the
 	// settings of Request and Publish, which are their per-call options over
 	// their Target's Metadata, where it overrides the configured value for
 	// that call.
 	RequestTimeoutKey = "request_timeout"
+
+	// DeadlineOffsetKey is how much earlier than the request timeout a
+	// request's handler deadline falls, in whole milliseconds, to allow for
+	// the time the request takes to reach the handler and its reply takes to
+	// return. Default "0". It must be less than RequestTimeoutKey. Also read
+	// from the settings of Request, where it overrides the configured value
+	// for that call. A request sends it as mesh.DeadlineOffsetKey.
+	DeadlineOffsetKey = "deadline_offset"
 
 	// ConcurrencyKey is the maximum number of handlers running at once across
 	// all endpoints and subscribers, as a positive integer. Default is the
@@ -72,11 +82,11 @@ const (
 	AckPolicyKey = "ack_policy"
 
 	// AckWaitKey is how long the server waits for an ack before it sends a
-	// message again, as a Go duration string. Default "30s". Ignored when
-	// BackoffKey is set.
+	// message again, in whole milliseconds. Unset, the server's default
+	// applies. Ignored when BackoffKey is set.
 	AckWaitKey = "ack_wait"
 
-	// BackoffKey is a comma-separated list of Go duration strings, one for
+	// BackoffKey is a comma-separated list of whole milliseconds, one for
 	// each delivery in turn, that set how long the server waits for an ack
 	// before it sends the message again. Deliveries past the end of the list
 	// use its last entry. The server sets the consumer's ack wait to the
@@ -84,12 +94,12 @@ const (
 	BackoffKey = "backoff"
 
 	// NakDelayKey is how long the server waits before it sends a failed
-	// message again, as a Go duration string. Unset sends it again right
+	// message again, in whole milliseconds. Unset sends it again right
 	// away.
 	NakDelayKey = "nak_delay"
 
 	// MaxAckPendingKey is the most unacked messages the consumer allows at
-	// once, as a positive integer. Default 1000.
+	// once, as a positive integer. Unset, the server's default applies.
 	MaxAckPendingKey = "max_ack_pending"
 
 	// DeliverPolicyKey is "all" or "new", where a newly created consumer
@@ -97,9 +107,10 @@ const (
 	DeliverPolicyKey = "deliver_policy"
 
 	// ConsumerInactiveThresholdKey is how long a consumer outlives its last
-	// puller, as a Go duration string. Default "168h" for a named consumer
-	// group, "5m" for a consumer group of mesh.ConsumerGroupNone with
-	// AckPolicyKey "none", and the server's default otherwise.
+	// puller, in whole milliseconds. Default "604800000" (7 days) for a named
+	// consumer group, "300000" (5 minutes) for a consumer group of
+	// mesh.ConsumerGroupNone with AckPolicyKey "none", and the server's
+	// default otherwise.
 	ConsumerInactiveThresholdKey = "consumer_inactive_threshold"
 )
 
@@ -108,33 +119,19 @@ const (
 // read from a subscriber's settings, and in a Config it is the default for
 // subscribers that do not set it. Unset keys take nats.go's defaults. nats.go
 // checks the limits given below when Start begins pulling, and a value
-// outside them makes Start return its error.
+// outside them makes Start return its error. Each pull asks for up to
+// ConcurrencyKey messages, and the subscriber pulls for the difference when
+// fewer than half of ConcurrencyKey, rounded up, are still owed.
 const (
-	// PullMaxMessagesKey is the most messages the subscriber asks for in one
-	// pull and holds in its buffer, as a positive integer. Default 500.
-	PullMaxMessagesKey = "pull_max_messages"
-
-	// PullMaxBytesKey is the most bytes the subscriber asks for in one pull
-	// and holds in its buffer, as a positive integer. Without
-	// PullMaxMessagesKey it replaces the message limit. With it, it caps the
-	// bytes of each batch. It must hold the largest message, or the
-	// subscriber stalls. Default none.
-	PullMaxBytesKey = "pull_max_bytes"
-
-	// PullThresholdMessagesKey is how few messages still owed from earlier
-	// pulls makes the subscriber pull again, as a positive integer. Default
-	// half of PullMaxMessagesKey.
-	PullThresholdMessagesKey = "pull_threshold_messages"
-
 	// PullExpiryKey is how long the server keeps a pull open while it has
-	// nothing to send, as a Go duration string of at least "1s". Default
-	// "30s".
+	// nothing to send, in whole milliseconds of at least "1000". Default
+	// "30000".
 	PullExpiryKey = "pull_expiry"
 
 	// PullHeartbeatKey is how often the server signals an open pull that has
-	// nothing to send, as a Go duration string from "500ms" to "30s" and no
+	// nothing to send, in whole milliseconds from "500" to "30000" and no
 	// more than half of PullExpiryKey. Two missed heartbeats make the
-	// subscriber pull again. Default half of PullExpiryKey, or "5s" for an
+	// subscriber pull again. Default half of PullExpiryKey, or "5000" for an
 	// ordered consumer.
 	PullHeartbeatKey = "pull_heartbeat"
 )
@@ -173,6 +170,7 @@ type clientSettings struct {
 	name           string
 	connectTimeout time.Duration
 	requestTimeout time.Duration
+	deadlineOffset time.Duration
 }
 
 func parseClientSettings(cfg mesh.Config) (clientSettings, error) {
@@ -192,6 +190,13 @@ func parseClientSettings(cfg mesh.Config) (clientSettings, error) {
 	}
 	if s.requestTimeout, err = durationSetting(cfg, RequestTimeoutKey, s.requestTimeout); err != nil {
 		return clientSettings{}, err
+	}
+	if s.deadlineOffset, err = offsetSetting(cfg, DeadlineOffsetKey, 0); err != nil {
+		return clientSettings{}, err
+	}
+	if s.deadlineOffset >= s.requestTimeout {
+		return clientSettings{}, fmt.Errorf("%w: %s=%q must be less than %s=%q", ErrBadConfig,
+			DeadlineOffsetKey, cfg[DeadlineOffsetKey], RequestTimeoutKey, strconv.FormatInt(s.requestTimeout.Milliseconds(), 10))
 	}
 	return s, nil
 }
@@ -241,18 +246,52 @@ func parseRuntimeSettings(cfg mesh.Config, opts []Option) (runtimeSettings, erro
 	return s, nil
 }
 
-// durationSetting reads key from cfg as a positive Go duration, returning
-// fallback when the key is absent.
+// durationSetting reads key from cfg as a positive whole number of
+// milliseconds, returning fallback when the key is absent.
 func durationSetting(cfg map[string]string, key string, fallback time.Duration) (time.Duration, error) {
 	v, ok := cfg[key]
 	if !ok {
 		return fallback, nil
 	}
-	d, err := time.ParseDuration(v)
-	if err != nil || d <= 0 {
-		return 0, fmt.Errorf("%w: %s=%q must be a positive duration such as \"5s\"", ErrBadConfig, key, v)
+	d, ok := milliseconds(v)
+	if !ok {
+		return 0, fmt.Errorf("%w: %s=%q must be a positive whole number of milliseconds such as \"5000\"", ErrBadConfig, key, v)
 	}
 	return d, nil
+}
+
+// offsetSetting reads key from cfg as a whole number of milliseconds that
+// may be zero, returning fallback when the key is absent.
+func offsetSetting(cfg map[string]string, key string, fallback time.Duration) (time.Duration, error) {
+	v, ok := cfg[key]
+	if !ok {
+		return fallback, nil
+	}
+	if v == "0" {
+		return 0, nil
+	}
+	d, ok := milliseconds(v)
+	if !ok {
+		return 0, fmt.Errorf("%w: %s=%q must be a whole number of milliseconds such as \"0\" or \"50\"", ErrBadConfig, key, v)
+	}
+	return d, nil
+}
+
+// positiveMilliseconds is the format of every duration value.
+var positiveMilliseconds = regexp.MustCompile(`^[1-9][0-9]*$`)
+
+// milliseconds reads v as a positive whole number of milliseconds. It
+// reports false when v does not match the format or does not fit in a
+// time.Duration.
+func milliseconds(v string) (time.Duration, bool) {
+	if !positiveMilliseconds.MatchString(v) {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n > math.MaxInt64/int64(time.Millisecond) {
+		return 0, false
+	}
+	return time.Duration(n) * time.Millisecond, true
 }
 
 // positiveIntSetting reads key from cfg as a positive integer, returning

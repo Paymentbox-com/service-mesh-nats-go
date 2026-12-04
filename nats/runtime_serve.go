@@ -28,7 +28,12 @@ func (r *Runtime) serve(hctx context.Context, nc *natsio.Conn, b *subscription, 
 	if v, ok := in.Metadata[mesh.TimeoutKey]; ok {
 		if ms, err := strconv.ParseInt(v, 10, 64); err == nil && ms >= 0 {
 			deadline := arrival.Add(time.Duration(ms) * time.Millisecond)
-			in.Metadata[mesh.DeadlineKey] = deadline.Format(time.RFC3339Nano)
+			if v, ok := in.Metadata[mesh.DeadlineOffsetKey]; ok {
+				if offset, err := strconv.ParseInt(v, 10, 64); err == nil && offset >= 0 {
+					deadline = deadline.Add(-time.Duration(offset) * time.Millisecond)
+				}
+			}
+			in.Metadata[mesh.DeadlineKey] = timestamp(deadline)
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithDeadline(ctx, deadline)
 			defer cancel()

@@ -220,7 +220,7 @@ func ackSettings(md map[string]string, maxDeliver int) (ackSettingValues, error)
 }
 
 // backoffSetting reads BackoffKey from md as a comma-separated list of
-// positive Go durations.
+// positive whole numbers of milliseconds.
 func backoffSetting(md map[string]string) ([]time.Duration, error) {
 	v, ok := md[BackoffKey]
 	if !ok {
@@ -229,9 +229,9 @@ func backoffSetting(md map[string]string) ([]time.Duration, error) {
 	parts := strings.Split(v, ",")
 	backoff := make([]time.Duration, 0, len(parts))
 	for _, p := range parts {
-		d, err := time.ParseDuration(strings.TrimSpace(p))
-		if err != nil || d <= 0 {
-			return nil, fmt.Errorf("%w: %s=%q must be a comma-separated list of positive durations such as \"1s,5s\"", ErrBadConfig, BackoffKey, v)
+		d, ok := milliseconds(strings.TrimSpace(p))
+		if !ok {
+			return nil, fmt.Errorf("%w: %s=%q must be a comma-separated list of positive whole numbers of milliseconds such as \"1000,5000\"", ErrBadConfig, BackoffKey, v)
 		}
 		backoff = append(backoff, d)
 	}
@@ -241,26 +241,14 @@ func backoffSetting(md map[string]string) ([]time.Duration, error) {
 // pullSettings are a subscriber's pull keys. Zero leaves a setting to
 // nats.go's default. nats.go checks their ranges when Start consumes.
 type pullSettings struct {
-	maxMessages       int
-	maxBytes          int
-	thresholdMessages int
-	expiry            time.Duration
-	heartbeat         time.Duration
+	expiry    time.Duration
+	heartbeat time.Duration
 }
 
 // readPullSettings reads the pull keys from md over fallback.
 func readPullSettings(md map[string]string, fallback pullSettings) (pullSettings, error) {
 	p := fallback
 	var err error
-	if p.maxMessages, err = positiveIntSetting(md, PullMaxMessagesKey, p.maxMessages); err != nil {
-		return pullSettings{}, err
-	}
-	if p.maxBytes, err = positiveIntSetting(md, PullMaxBytesKey, p.maxBytes); err != nil {
-		return pullSettings{}, err
-	}
-	if p.thresholdMessages, err = positiveIntSetting(md, PullThresholdMessagesKey, p.thresholdMessages); err != nil {
-		return pullSettings{}, err
-	}
 	if p.expiry, err = durationSetting(md, PullExpiryKey, p.expiry); err != nil {
 		return pullSettings{}, err
 	}
@@ -270,21 +258,12 @@ func readPullSettings(md map[string]string, fallback pullSettings) (pullSettings
 	return p, nil
 }
 
-// consumeOpts returns the nats.go options for the pull settings that are
-// set. With both message and byte limits, the byte limit caps each batch.
-func (p pullSettings) consumeOpts() []jetstream.PullConsumeOpt {
-	var opts []jetstream.PullConsumeOpt
-	switch {
-	case p.maxMessages > 0 && p.maxBytes > 0:
-		opts = append(opts, jetstream.PullMaxMessagesWithBytesLimit(p.maxMessages, p.maxBytes))
-	case p.maxMessages > 0:
-		opts = append(opts, jetstream.PullMaxMessages(p.maxMessages))
-	case p.maxBytes > 0:
-		opts = append(opts, jetstream.PullMaxBytes(p.maxBytes))
-	}
-	if p.thresholdMessages > 0 {
-		opts = append(opts, jetstream.PullThresholdMessages(p.thresholdMessages))
-	}
+// consumeOpts returns the nats.go options for a subscriber's pulls. Each
+// pull is sized by concurrency. nats.go's own threshold, half of the pull
+// size rounded up, decides when it pulls again, and it then pulls for the
+// difference.
+func (p pullSettings) consumeOpts(concurrency int) []jetstream.PullConsumeOpt {
+	opts := []jetstream.PullConsumeOpt{jetstream.PullMaxMessages(concurrency)}
 	if p.expiry > 0 {
 		opts = append(opts, jetstream.PullExpiry(p.expiry))
 	}
@@ -370,5 +349,5 @@ func deliveryMetadata(md map[string]string, meta *jetstream.MsgMetadata) {
 	md[StreamSequenceMetadataKey] = strconv.FormatUint(meta.Sequence.Stream, 10)
 	md[ConsumerSequenceMetadataKey] = strconv.FormatUint(meta.Sequence.Consumer, 10)
 	md[NumPendingMetadataKey] = strconv.FormatUint(meta.NumPending, 10)
-	md[TimestampMetadataKey] = meta.Timestamp.Format(time.RFC3339Nano)
+	md[TimestampMetadataKey] = timestamp(meta.Timestamp)
 }

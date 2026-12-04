@@ -1,11 +1,22 @@
 package nats
 
 import (
+	"time"
+
 	natsio "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/Paymentbox-com/service-mesh-go/mesh"
 )
+
+// timestampLayout is the format of every time written into metadata: RFC
+// 3339 in UTC, with exactly nine fractional digits.
+const timestampLayout = "2006-01-02T15:04:05.000000000Z"
+
+// timestamp formats t for metadata.
+func timestamp(t time.Time) string {
+	return t.UTC().Format(timestampLayout)
+}
 
 // toHeader copies metadata into a NATS header, one value per key.
 func toHeader(md map[string]string) natsio.Header {

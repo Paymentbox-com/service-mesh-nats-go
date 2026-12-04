@@ -121,6 +121,8 @@ func describe(err error) string {
 		return "jetstream.ErrNoStreamResponse"
 	case errors.Is(err, nats.ErrBadConfig):
 		return fmt.Sprintf("nats.ErrBadConfig: %v", err)
+	case errors.Is(err, nats.ErrInvalidRequest):
+		return fmt.Sprintf("nats.ErrInvalidRequest: %v", err)
 	case errors.Is(err, context.DeadlineExceeded):
 		return "context.DeadlineExceeded"
 	default:

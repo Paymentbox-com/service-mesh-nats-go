@@ -14,6 +14,11 @@ var (
 	// wrapped with the key and value.
 	ErrBadConfig = errors.New("nats: bad configuration value")
 
+	// ErrInvalidRequest is returned by Request when its settings do not allow
+	// it to be sent: StreamKey is set, or RequestTimeoutKey is no more than
+	// DeadlineOffsetKey. It is wrapped with the keys and values.
+	ErrInvalidRequest = errors.New("nats: invalid request")
+
 	// ErrClosed is returned by Request and Publish after Close, and by Start
 	// on a runtime whose client is closed. A runtime's Stop closes its
 	// client.

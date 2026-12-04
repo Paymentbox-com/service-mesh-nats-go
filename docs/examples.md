@@ -50,8 +50,8 @@ func main() {
 
 ## A Call-Only Client Process
 
-Makes one request with metadata and a per-call timeout, handles each outcome,
-then publishes an event.
+Makes one request with metadata, a per-call timeout, and a deadline offset,
+handles each outcome, then publishes an event.
 
 ```go
 c, err := nats.NewClient(mesh.Config{nats.URLKey: os.Getenv("NATS_URL")}, sm)
@@ -65,18 +65,19 @@ reply, err := c.Request(ctx, mesh.Message{
     Target:   echo,
     Metadata: map[string]string{"Request-Id": "1"},
     Payload:  []byte("hello"),
-}, map[string]string{nats.RequestTimeoutKey: "2s"})
+}, map[string]string{nats.RequestTimeoutKey: "2000", nats.DeadlineOffsetKey: "50"})
 
 var he *nats.HandlerError
 switch {
 case err == nil:
     fmt.Printf("%s %v\n", reply.Payload, reply.Metadata)
-case errors.Is(err, mesh.ErrKindMismatch): // a topic target given to Request
-case errors.Is(err, nats.ErrNoResponders): // nothing serves demo.echo
-case errors.Is(err, nats.ErrTimeout):      // no reply within request_timeout
-case errors.Is(err, nats.ErrClosed):       // c.Close has run
-case errors.As(err, &he):                  // the handler failed: he.Text
-default:                                   // any other nats.go error, unchanged
+case errors.Is(err, mesh.ErrKindMismatch):   // a topic target given to Request
+case errors.Is(err, nats.ErrNoResponders):   // nothing serves demo.echo
+case errors.Is(err, nats.ErrTimeout):        // no reply within request_timeout
+case errors.Is(err, nats.ErrInvalidRequest): // request_timeout no more than deadline_offset
+case errors.Is(err, nats.ErrClosed):         // c.Close has run
+case errors.As(err, &he):                    // the handler failed: he.Text
+default:                                     // any other nats.go error, unchanged
 }
 
 if err := c.Publish(ctx, mesh.Message{Target: created, Payload: []byte("order 42")}, nil); err != nil {

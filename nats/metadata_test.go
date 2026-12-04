@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,7 +21,7 @@ func TestRequest_HandlerSeesTimeoutAndDeadline(t *testing.T) {
 		return mesh.Message{}, nil
 	}}}, nil)
 	cfg := testConfig(url)
-	cfg[RequestTimeoutKey] = "2s"
+	cfg[RequestTimeoutKey] = "2000"
 	c := testClient(t, cfg)
 
 	sent := time.Now()
@@ -33,7 +34,7 @@ func TestRequest_HandlerSeesTimeoutAndDeadline(t *testing.T) {
 	if err != nil || ms <= 1900 || ms > 2000 {
 		t.Fatalf("Mesh-Timeout %q, want about 2000", md[mesh.TimeoutKey])
 	}
-	deadline, err := time.Parse(time.RFC3339Nano, md[mesh.DeadlineKey])
+	deadline, err := time.Parse(timestampLayout, md[mesh.DeadlineKey])
 	if err != nil {
 		t.Fatalf("Mesh-Deadline %q: %v", md[mesh.DeadlineKey], err)
 	}
@@ -69,7 +70,7 @@ func TestRequest_RequestTimeoutBeforeLaterContextDeadline(t *testing.T) {
 		return mesh.Message{}, nil
 	}}}, nil)
 	cfg := testConfig(url)
-	cfg[RequestTimeoutKey] = "200ms"
+	cfg[RequestTimeoutKey] = "200"
 	c := testClient(t, cfg)
 
 	ctx, cancel := context.WithTimeout(context.Background(), testWait)
@@ -103,8 +104,145 @@ func TestEndpoint_ContextCarriesDeadline(t *testing.T) {
 	if !got.ok {
 		t.Fatal("handler context has no deadline")
 	}
-	if got.deadline.Format(time.RFC3339Nano) != got.md[mesh.DeadlineKey] {
-		t.Fatalf("context deadline %s, Mesh-Deadline %s", got.deadline.Format(time.RFC3339Nano), got.md[mesh.DeadlineKey])
+	if want := got.deadline.UTC().Format(timestampLayout); want != got.md[mesh.DeadlineKey] {
+		t.Fatalf("context deadline %s, Mesh-Deadline %s", want, got.md[mesh.DeadlineKey])
+	}
+}
+
+func TestRequest_SendsDeadlineOffset(t *testing.T) {
+	url := startServer(t)
+	nc, err := natsio.Connect(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(nc.Close)
+	headers := make(chan natsio.Header, 1)
+	if _, err := nc.Subscribe("test.echo", func(m *natsio.Msg) {
+		headers <- m.Header
+		_ = m.Respond(nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name   string
+		client string
+		opts   map[string]string
+		want   string
+	}{
+		{name: "no offset", want: "0"},
+		{name: "client offset", client: "50", want: "50"},
+		{name: "call offset over client offset", client: "50", opts: map[string]string{DeadlineOffsetKey: "20"}, want: "20"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfig(url)
+			if tc.client != "" {
+				cfg[DeadlineOffsetKey] = tc.client
+			}
+			c := testClient(t, cfg)
+			if _, err := c.Request(context.Background(), mesh.Message{Target: echoTarget}, tc.opts); err != nil {
+				t.Fatal(err)
+			}
+			if got := (<-headers).Get(mesh.DeadlineOffsetKey); got != tc.want {
+				t.Fatalf("%s %q, want %q", mesh.DeadlineOffsetKey, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRequest_NotSentWhenContextLeavesNoMoreThanOffset(t *testing.T) {
+	url := startServer(t)
+	nc, err := natsio.Connect(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(nc.Close)
+	var received atomic.Int32
+	if _, err := nc.Subscribe("test.echo", func(m *natsio.Msg) {
+		received.Add(1)
+		_ = m.Respond(nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := nc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testConfig(url)
+	cfg[DeadlineOffsetKey] = "200"
+	c := testClient(t, cfg)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	_, err = c.Request(ctx, mesh.Message{Target: echoTarget}, nil)
+	if !errors.Is(err, natsio.ErrTimeout) || ctx.Err() != nil {
+		t.Fatalf("want natsio.ErrTimeout before ctx is done, got %v", err)
+	}
+	if err := nc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if n := received.Load(); n != 0 {
+		t.Fatalf("handler side received %d requests, want 0", n)
+	}
+}
+
+func TestEndpoint_DeadlineSubtractsOffset(t *testing.T) {
+	url := startServer(t)
+	type seenRequest struct {
+		md       map[string]string
+		deadline time.Time
+	}
+	seen := make(chan seenRequest, 1)
+	startRuntime(t, testConfig(url), []mesh.Endpoint{{Target: echoTarget, Handler: func(ctx context.Context, m mesh.Message) (mesh.Message, error) {
+		d, _ := ctx.Deadline()
+		seen <- seenRequest{md: m.Metadata, deadline: d}
+		return mesh.Message{}, nil
+	}}}, nil)
+	nc, err := natsio.Connect(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(nc.Close)
+
+	cases := []struct {
+		name   string
+		offset string
+		want   time.Duration
+	}{
+		{name: "no offset header", want: 2000 * time.Millisecond},
+		{name: "offset", offset: "500", want: 1500 * time.Millisecond},
+		{name: "offset that does not parse", offset: "soon", want: 2000 * time.Millisecond},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			msg := natsio.NewMsg("test.echo")
+			msg.Header.Set(mesh.TimeoutKey, "2000")
+			if tc.offset != "" {
+				msg.Header.Set(mesh.DeadlineOffsetKey, tc.offset)
+			}
+			sent := time.Now()
+			if _, err := nc.RequestMsg(msg, testWait); err != nil {
+				t.Fatal(err)
+			}
+			got := <-seen
+			deadline, err := time.Parse(timestampLayout, got.md[mesh.DeadlineKey])
+			if err != nil {
+				t.Fatalf("%s %q: %v", mesh.DeadlineKey, got.md[mesh.DeadlineKey], err)
+			}
+			if want := sent.Add(tc.want); deadline.Before(want.Add(-100*time.Millisecond)) || deadline.After(want.Add(100*time.Millisecond)) {
+				t.Fatalf("%s %s, want about %s", mesh.DeadlineKey, deadline, want)
+			}
+			if !got.deadline.Equal(deadline) {
+				t.Fatalf("context deadline %s, %s %s", got.deadline, mesh.DeadlineKey, deadline)
+			}
+		})
+	}
+}
+
+func TestTimestamp_UTCWithNineDigits(t *testing.T) {
+	at := time.Date(2026, 12, 3, 8, 4, 5, 120000000, time.FixedZone("UTC-7", -7*60*60))
+	if got, want := timestamp(at), "2026-12-03T15:04:05.120000000Z"; got != want {
+		t.Fatalf("timestamp %q, want %q", got, want)
 	}
 }
 

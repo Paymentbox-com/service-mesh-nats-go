@@ -5,7 +5,7 @@
 //
 // Use the payload "fail" to make the server's handler return an error, and
 // "slow" to make it take five seconds. NATS_URL overrides the server
-// address; TIMEOUT sets the request timeout, for example TIMEOUT=2s.
+// address; TIMEOUT sets the request timeout, for example TIMEOUT=2000.
 package main
 
 import (

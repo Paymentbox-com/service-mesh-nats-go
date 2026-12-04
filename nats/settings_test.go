@@ -23,7 +23,7 @@ func TestRequest_TargetRequestTimeout(t *testing.T) {
 	t.Cleanup(func() { close(release) })
 	c := testClient(t, testConfig(url))
 
-	target := mesh.Target{Segments: echoTarget.Segments, Kind: mesh.KindRoute, Metadata: map[string]string{RequestTimeoutKey: "200ms"}}
+	target := mesh.Target{Segments: echoTarget.Segments, Kind: mesh.KindRoute, Metadata: map[string]string{RequestTimeoutKey: "200"}}
 	start := time.Now()
 	_, err := c.Request(context.Background(), mesh.Message{Target: target}, nil)
 	if !errors.Is(err, natsio.ErrTimeout) || time.Since(start) > time.Second {
@@ -39,8 +39,8 @@ func TestRequest_OptionOutranksTarget(t *testing.T) {
 	}}}, nil)
 	c := testClient(t, testConfig(url))
 
-	target := mesh.Target{Segments: echoTarget.Segments, Kind: mesh.KindRoute, Metadata: map[string]string{RequestTimeoutKey: "100ms"}}
-	if _, err := c.Request(context.Background(), mesh.Message{Target: target}, map[string]string{RequestTimeoutKey: "2s"}); err != nil {
+	target := mesh.Target{Segments: echoTarget.Segments, Kind: mesh.KindRoute, Metadata: map[string]string{RequestTimeoutKey: "100"}}
+	if _, err := c.Request(context.Background(), mesh.Message{Target: target}, map[string]string{RequestTimeoutKey: "2000"}); err != nil {
 		t.Fatalf("want the per-call 2s to apply, got %v", err)
 	}
 }
@@ -83,8 +83,8 @@ func TestRequest_StreamOnTarget(t *testing.T) {
 	c := testClient(t, testConfig(startServer(t)))
 	target := mesh.Target{Segments: echoTarget.Segments, Kind: mesh.KindRoute, Metadata: map[string]string{StreamKey: "S"}}
 	_, err := c.Request(context.Background(), mesh.Message{Target: target}, nil)
-	if !errors.Is(err, ErrBadConfig) {
-		t.Fatalf("want ErrBadConfig, got %v", err)
+	if !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("want ErrInvalidRequest, got %v", err)
 	}
 }
 

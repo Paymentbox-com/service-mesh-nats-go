@@ -7,6 +7,10 @@ configuration it reads, and how delivery and failures work. This page describes
 what this transport does in each of those places. The `nats` package
 documentation has the same detail on each exported name.
 
+This transport follows the [Service Mesh NATS API
+Specification](https://github.com/Paymentbox-com/service-mesh-nats-api), which
+defines the behavior every NATS transport shares.
+
 ## Targets
 
 A target's segments join with `.` into a NATS subject. A segment must be
@@ -23,14 +27,19 @@ constructor ignores the other's keys, so one `Config` can be given to both.
 |---|---|---|---|---|
 | `url` | `NewClient` | `nats://127.0.0.1:4222` | The server URL, or a comma-separated list of them. An empty value takes the default. | No. It picks the server to connect to. |
 | `name` | `NewClient` | none | The connection name reported to the server. | Yes, to the server when the client connects. |
-| `connect_timeout` | `NewClient` | `5s` | The bound on the initial connection, as a Go duration. | No. |
-| `request_timeout` | `NewClient` | `30s` | The bound on `Request` and on the wait for a JetStream publish ack, as a Go duration. A context deadline that comes sooner bounds the call instead. A target's metadata or a call's options can override it, as described under [Settings](#settings). | Yes, on each request. The time left before the bound goes to the endpoint as the `Mesh-Timeout` header, in whole milliseconds. |
+| `connect_timeout` | `NewClient` | `5000` | How long the initial connection may take. | No. |
+| `request_timeout` | `NewClient` | `30000` | How long `Request` waits for a reply, and a JetStream publish waits for its ack. A context deadline that comes sooner ends the call instead. A target's metadata or a call's options can override it, as described under [Settings](#settings). | Yes, on each request. The time left before the deadline goes to the endpoint as the `Mesh-Timeout` header. |
+| `deadline_offset` | `NewClient` | `0` | How much earlier than the caller's deadline the handler's deadline falls, as described under [The Deadline Offset](#the-deadline-offset). It must be less than `request_timeout`. A target's metadata or a call's options can override it. | Yes, on each request, as the `Mesh-Deadline-Offset` header. |
 | `deployment_group` | `New` | required | The queue group that endpoints and subscribers join. | Yes, to the server, as the queue group of every endpoint and subscriber whose `ConsumerGroup` is empty, and as the consumer name of such a JetStream subscriber. |
 | `concurrency` | `New` | CPU count | The most handlers that run at once. | No. |
 | `max_deliver` | `New` | `5` | The most times one JetStream message is delivered, for subscribers that do not set their own. | Yes, to the server, in the settings of each consumer the runtime creates or updates. |
 
-A value that does not parse returns `ErrBadConfig`. A logger is passed to `New`
-with `nats.WithLogger`, and defaults to `slog.Default()`.
+Every duration is a whole number of milliseconds with no unit, such as
+`"250"`, and is more than 0. `deadline_offset` may also be `"0"`.
+
+A value that does not parse returns `ErrBadConfig`, and so does a
+`deadline_offset` that is not less than `request_timeout`. A logger is passed
+to `New` with `nats.WithLogger`, and defaults to `slog.Default()`.
 
 ## Settings
 
@@ -42,7 +51,8 @@ first of these that has them:
 3. The `Target`'s metadata.
 4. The `Config` given to `NewClient` or `New`, or this package's default.
 
-`Request` and `Publish` read `request_timeout` and `stream`. `New` reads
+`Request` reads `request_timeout`, `deadline_offset`, and `stream`. `Publish`
+reads `request_timeout` and `stream`. `New` reads
 `stream` and the other JetStream options listed in
 [JetStream](jetstream.md#options). Endpoint and subscriber settings are read
 when `New` runs.
@@ -54,7 +64,7 @@ and in [JetStream's options](jetstream.md#options) says which, and in what
 form.
 
 `stream` in an endpoint's settings makes `New` return `ErrBadConfig`, and in
-a request's settings makes `Request` return `ErrBadConfig`.
+a request's settings makes `Request` return `ErrInvalidRequest`.
 
 ## Metadata
 
@@ -65,11 +75,15 @@ The transport uses these keys the specification reserves:
 | Key | Set on | Value |
 |---|---|---|
 | `Mesh-Handler-Error` | A reply whose endpoint handler failed | The failure's text. |
-| `Mesh-Timeout` | Each request | The time left before the request's bound, in whole milliseconds. |
-| `Mesh-Deadline` | A request that carries `Mesh-Timeout`, when it reaches the endpoint handler | Its arrival time plus `Mesh-Timeout`, in RFC 3339 with fractional seconds. The handler's context carries the same deadline. |
+| `Mesh-Timeout` | Each request | The time left before the request's deadline, in whole milliseconds. |
+| `Mesh-Deadline-Offset` | Each request | The request's `deadline_offset`, in whole milliseconds. |
+| `Mesh-Deadline` | A request that carries `Mesh-Timeout`, when it reaches the endpoint handler | Its arrival time plus `Mesh-Timeout`, minus `Mesh-Deadline-Offset` when it parses. The handler's context carries the same deadline. |
 | `Mesh-Deadline` | A JetStream delivery from a consumer that acks | When the server sends the message again unless it is acked, as described in [JetStream](jetstream.md#the-handlers-time-limit). |
 | `Mesh-Delivery-Attempt` | A JetStream delivery | Which delivery of the message this is, starting at 1. |
 | `Mesh-Message-Id` | A request or publish, by the caller or publisher | An ID that stays the same when the same message is sent again. |
+
+`Mesh-Deadline` is in UTC, in RFC 3339 with nine fractional digits and a `Z`
+suffix, such as `2026-12-03T15:04:05.120000000Z`.
 
 `Mesh-Message-Id` and the NATS header `Nats-Msg-Id` are one field. On a request
 or publish, `Mesh-Message-Id` wins, and the transport sets `Nats-Msg-Id` to its
@@ -105,10 +119,29 @@ message is also nacked, unless its `ack_policy` is `none`.
 
 ## Timeouts
 
-`Request` is bounded by the request timeout or the context's deadline,
-whichever comes first. Expiry of the request timeout is reported as
+`Request` waits for the reply until the request timeout or the context's
+deadline, whichever comes first. Expiry of the request timeout is reported as
 `nats.ErrTimeout`, and a context deadline or cancellation as the context's own
-error. A JetStream publish waits for its ack under the same bound.
+error. A JetStream publish waits for its ack until the same deadline.
+
+### The Deadline Offset
+
+`deadline_offset` makes the handler's deadline earlier than the time the
+caller stops waiting. It covers the time the request and its reply spend in
+transport. The request carries it as `Mesh-Deadline-Offset`, and the runtime
+that serves the request subtracts it from `Mesh-Deadline` and from the
+handler's context deadline.
+
+A request whose time left is no more than its `deadline_offset` is not sent,
+as described under [Requests Without Enough
+Time](https://github.com/Paymentbox-com/service-mesh-nats-api/blob/main/docs/settings.md#requests-without-enough-time)
+in the specification, which gives the reason and the cases where it happens.
+
+- When the request's own `request_timeout` is no more than its
+  `deadline_offset`, `Request` returns `ErrInvalidRequest`.
+- When the context's deadline comes first and leaves no more time than
+  `deadline_offset`, `Request` returns `nats.ErrTimeout`, even though the
+  context has not expired.
 
 ## Concurrency
 
@@ -212,6 +245,7 @@ These are the errors this package defines.
 | Error | Returned when |
 |---|---|
 | `ErrBadConfig` | A configuration value or a setting from a target, endpoint, subscriber, or call does not parse or does not apply where it is given. It is wrapped with the key and value. |
+| `ErrInvalidRequest` | A request's settings do not allow it to be sent: `stream` is set, or `request_timeout` is no more than `deadline_offset`. It is wrapped with the keys and values. |
 | `ErrClosed` | `Request` or `Publish` is called on a client after `Close`, which for a runtime's client is after `Stop`, or `Start` is called on a runtime whose client is closed. |
 | `ErrAlreadyStarted` | `Start` is called on a running runtime. |
 | `ErrStopped` | `Start` is called on a runtime after `Stop`. |

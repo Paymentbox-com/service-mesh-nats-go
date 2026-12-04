@@ -24,7 +24,7 @@ answers, so the outage goes unnoticed.
 These rules follow:
 
 - `stream` in an `Endpoint`'s settings makes `New` return `ErrBadConfig`.
-- `stream` in a `Request`'s settings returns `ErrBadConfig`.
+- `stream` in a `Request`'s settings returns `ErrInvalidRequest`.
 - Every runtime checks at `Start` that no stream covers its endpoint
   subjects, as described under [The Boot Check](#the-boot-check).
 
@@ -56,7 +56,8 @@ The stream's retention decides how long it keeps a message:
 
 ## Options
 
-All values are strings, and durations are Go durations such as `"2m"`.
+All values are strings, and durations are whole numbers of milliseconds,
+such as `"120000"`.
 
 Each setting is read from the first of these that has it:
 
@@ -73,21 +74,18 @@ settings of a subscriber that has `stream`, and ignored everywhere else.
 | Key | Read by | Default | Meaning | Sent over the connection |
 |---|---|---|---|---|
 | `stream` | `Publish`, subscriber | none | The stream name. On `Publish` it sends a JetStream publish and waits for the ack. On a subscriber it consumes from a consumer on the stream instead of a queue subscription. | Yes, to the server. On `Publish` it goes in the `Nats-Expected-Stream` header. On a subscriber it names the stream in the runtime's consumer requests. |
-| `request_timeout` | `Publish` | the client's `request_timeout` | Bounds the wait for the ack. | No. It bounds how long the client waits for the server's ack. A JetStream publish carries no `Mesh-Timeout`. |
+| `request_timeout` | `Publish` | the client's `request_timeout` | How long `Publish` waits for the ack. | No. It sets how long the client waits for the server's ack. A JetStream publish carries no `Mesh-Timeout`. |
 | `create_consumer` | subscriber | `true` | `false` leaves a named group's consumer to be created and updated outside the runtime. | No. It decides whether the runtime sends consumer settings at all. |
 | `ack_policy` | subscriber | `double` | `double`, `explicit`, or `none`, described under [Ack Policies](#ack-policies). | Yes, to the server, in the consumer's settings: explicit for `double` and `explicit`, none for `none`. |
-| `ack_wait` | subscriber | `30s` | Time allowed before an unacked message is sent again. Ignored when `backoff` is set. | Yes, to the server, in the consumer's settings. |
+| `ack_wait` | subscriber | the server's | Time allowed before an unacked message is sent again. Ignored when `backoff` is set. | Yes, to the server, in the consumer's settings. |
 | `max_deliver` | subscriber | the runtime configuration's `max_deliver`, which defaults to `5` | The most times one message is delivered. | Yes, to the server, in the consumer's settings. |
 | `backoff` | subscriber | none | Comma-separated delays, one for each delivery in turn, that set the time allowed before an unacked message is sent again. Deliveries past the last delay use the last delay. The server sets `ack_wait` to the first delay. `max_deliver` must exceed the number of delays. | Yes, to the server, in the consumer's settings. |
 | `nak_delay` | subscriber | none | Delay before a failed message is sent again. Unset sends it again right away. | Yes, to the server, with each nak. |
-| `max_ack_pending` | subscriber | `1000` | The most unacked messages the consumer allows at once. | Yes, to the server, in the consumer's settings. |
+| `max_ack_pending` | subscriber | the server's | The most unacked messages the consumer allows at once. | Yes, to the server, in the consumer's settings. |
 | `deliver_policy` | subscriber | `all` | `all` or `new`, where a newly created consumer starts in the stream. | Yes, to the server, in the consumer's settings. |
-| `consumer_inactive_threshold` | subscriber | `168h` for a named group, `5m` for an ordered consumer, and the server's `5s` for other `none` consumers | How long the consumer outlives its last puller. | Yes, to the server, in the consumer's settings. |
-| `pull_max_messages` | subscriber | the runtime configuration's `pull_max_messages`, or `500` | The most messages one pull asks for and the subscriber holds in its buffer. Described under [Pulling](#pulling). | No. It sets the size of each pull request. |
-| `pull_max_bytes` | subscriber | the runtime configuration's `pull_max_bytes`, or none | The most bytes one pull asks for and the subscriber holds. Alone, it replaces the message limit. With `pull_max_messages`, it caps the bytes of each batch. It must hold the largest message, or the subscriber stalls. | No. It sets the size of each pull request. |
-| `pull_threshold_messages` | subscriber | the runtime configuration's `pull_threshold_messages`, or half of `pull_max_messages` | How few messages still owed from earlier pulls makes the subscriber pull again. | No. It decides when the subscriber pulls. |
-| `pull_expiry` | subscriber | the runtime configuration's `pull_expiry`, or `30s` | How long the server keeps a pull open while it has nothing to send. At least `1s`. | No. It sets how long each pull request lasts. |
-| `pull_heartbeat` | subscriber | the runtime configuration's `pull_heartbeat`, or half of `pull_expiry`, and `5s` for an ordered consumer | How often the server signals an open pull that has nothing to send. Two missed heartbeats make the subscriber pull again. From `500ms` to `30s`, and no more than half of `pull_expiry`. | No. It is requested with each pull. |
+| `consumer_inactive_threshold` | subscriber | `604800000` (7 days) for a named group, `300000` (5 minutes) for an ordered consumer, and the server's for other `none` consumers | How long the consumer outlives its last puller. | Yes, to the server, in the consumer's settings. |
+| `pull_expiry` | subscriber | the runtime configuration's `pull_expiry`, or `30000` | How long the server keeps a pull open while it has nothing to send. At least `1000`. | No. It sets how long each pull request lasts. |
+| `pull_heartbeat` | subscriber | the runtime configuration's `pull_heartbeat`, or half of `pull_expiry` and no more than `30000`. For an ordered consumer, `5000`, or half of `pull_expiry` when `pull_expiry` is under `10000`. | How often the server signals an open pull that has nothing to send. Two missed heartbeats make the subscriber pull again. From `500` to `30000`, and no more than half of `pull_expiry`. | No. It is requested with each pull. |
 
 The consumer's settings are sent only when the runtime creates or updates
 the consumer, so with `create_consumer = "false"` none of them are sent. No
@@ -101,9 +99,11 @@ nats.go checks the limits of the pull settings when the subscriber starts
 pulling. A pull setting outside them passes `New`, and `Start` returns
 nats.go's `jetstream.ErrInvalidOption`.
 
-The consumer settings default to nats.go's defaults, except `max_deliver` and
-the inactive threshold of a named group. nats.go's `max_deliver` is
-unlimited, which would send a message that never decodes again forever.
+A consumer setting whose default is the server's is not sent when it is
+unset, so the server applies its own default. `max_deliver` and the inactive
+threshold of a named group have defaults of their own. The server's
+`max_deliver` is unlimited, which would send a message that never decodes
+again forever.
 
 ## Publishing
 
@@ -156,10 +156,10 @@ ordering guarantee.
 
 ## Pulling
 
-A subscriber asks its consumer for messages in batches of up to
-`pull_max_messages`, and asks for more when fewer than
-`pull_threshold_messages` are still owed. Messages that arrive while every
-handler slot is busy wait in the subscriber's buffer.
+A subscriber's first pull asks its consumer for `concurrency` messages. It
+pulls for the difference when fewer than half of `concurrency`, rounded up,
+are still owed. Messages that arrive while every handler slot is busy wait in
+the subscriber's buffer.
 
 The server counts a buffered message as delivered and unacked:
 
@@ -168,10 +168,6 @@ The server counts a buffered message as delivered and unacked:
   message again.
 - It counts against `max_ack_pending`.
 - In a named group, other instances cannot take it, even when they are idle.
-
-With the default of 500 and a `concurrency` of a few handlers, most of each
-batch waits in the buffer. A `pull_max_messages` close to `concurrency` keeps
-each handler busy while holding few messages back.
 
 ## Ack Policies
 
@@ -231,8 +227,8 @@ A handler that runs past its ack deadline gets its message delivered again
 while it is still running. The transport tells the handler its deadline:
 
 - The handler's context carries the deadline.
-- The message metadata carries it as `Mesh-Deadline`, in RFC 3339 with
-  fractional seconds.
+- The message metadata carries it as `Mesh-Deadline`, in UTC RFC 3339 with
+  nine fractional digits.
 
 The deadline is the delivery time plus the consumer's `ack_wait`, or the
 `backoff` entry for this delivery when the consumer has one. The runtime
@@ -271,11 +267,11 @@ message it sends.
 ## Consumers Created by the Runtime
 
 The runtime creates every consumer itself at `Start`, because only the
-running process knows each subscriber's resolved consumer group.
+running process knows each subscriber's resolved consumer group. Every
+consumer it creates, ordered or not, filters on the target's subject.
 
 - A named group's consumer is created, or updated when it exists, with the
   subscriber's settings and the group's name.
-- A named group's consumer filters on the target's subject.
 - A `none` subscriber's consumer is created with no name, and nats.go names
   it.
 - The runtime reads each consumer's settings back from the server, so
@@ -349,7 +345,7 @@ The client and the runtime give access to JetStream state outside a handler.
 
 | Name | Returns |
 |---|---|
-| `(*Client).Conn()` | The client's `*nats.Conn`. |
+| `(*Client).Connection()` | The client's `*nats.Conn`. |
 | `(*Client).JetStream()` | The `jetstream.JetStream` the client publishes with. |
 | `(*Client).Stream(ctx, target)` | The stream named by the target's `stream`, or nil and no error when the target has none. |
 | `(*Runtime).Receiver(target)` | The runtime's `*nats.Receiver` for the target's endpoint or subscriber while the runtime is running, or false when it is not running or has neither for the target. |

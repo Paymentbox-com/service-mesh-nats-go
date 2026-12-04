@@ -106,23 +106,38 @@ func TestParseClientSettings(t *testing.T) {
 			name: "defaults",
 			cfg:  mesh.Config{},
 			want: func(s clientSettings) bool {
-				return s.connectTimeout == defaultConnectTimeout && s.requestTimeout == defaultRequestTimeout && s.url != ""
+				return s.connectTimeout == defaultConnectTimeout && s.requestTimeout == defaultRequestTimeout && s.deadlineOffset == 0 && s.url != ""
 			},
 		},
 		{
 			name: "all keys parsed",
-			cfg:  mesh.Config{URLKey: "nats://x:1", NameKey: "n", ConnectTimeoutKey: "1s", RequestTimeoutKey: "250ms"},
+			cfg:  mesh.Config{URLKey: "nats://x:1", NameKey: "n", ConnectTimeoutKey: "1000", RequestTimeoutKey: "250", DeadlineOffsetKey: "50"},
 			want: func(s clientSettings) bool {
-				return s.url == "nats://x:1" && s.name == "n" && s.connectTimeout == time.Second && s.requestTimeout == 250*time.Millisecond
+				return s.url == "nats://x:1" && s.name == "n" && s.connectTimeout == time.Second && s.requestTimeout == 250*time.Millisecond &&
+					s.deadlineOffset == 50*time.Millisecond
 			},
+		},
+		{
+			name: "zero deadline offset",
+			cfg:  mesh.Config{DeadlineOffsetKey: "0"},
+			want: func(s clientSettings) bool { return s.deadlineOffset == 0 },
 		},
 		{
 			name: "runtime keys ignored",
 			cfg:  mesh.Config{mesh.DeploymentGroupKey: "d", ConcurrencyKey: "many"},
 			want: func(s clientSettings) bool { return s.requestTimeout == defaultRequestTimeout },
 		},
-		{name: "bad duration", cfg: mesh.Config{RequestTimeoutKey: "soon"}, wantErr: ErrBadConfig},
-		{name: "zero duration", cfg: mesh.Config{ConnectTimeoutKey: "0s"}, wantErr: ErrBadConfig},
+		{name: "duration with a unit", cfg: mesh.Config{RequestTimeoutKey: "5s"}, wantErr: ErrBadConfig},
+		{name: "zero duration", cfg: mesh.Config{ConnectTimeoutKey: "0"}, wantErr: ErrBadConfig},
+		{name: "negative duration", cfg: mesh.Config{RequestTimeoutKey: "-1"}, wantErr: ErrBadConfig},
+		{name: "duration with a leading zero", cfg: mesh.Config{RequestTimeoutKey: "05"}, wantErr: ErrBadConfig},
+		{name: "fractional duration", cfg: mesh.Config{RequestTimeoutKey: "1.5"}, wantErr: ErrBadConfig},
+		{name: "duration with surrounding space", cfg: mesh.Config{RequestTimeoutKey: " 5"}, wantErr: ErrBadConfig},
+		{name: "duration too large for time.Duration", cfg: mesh.Config{RequestTimeoutKey: "9223372036855"}, wantErr: ErrBadConfig},
+		{name: "negative deadline offset", cfg: mesh.Config{DeadlineOffsetKey: "-1"}, wantErr: ErrBadConfig},
+		{name: "deadline offset with a leading zero", cfg: mesh.Config{DeadlineOffsetKey: "05"}, wantErr: ErrBadConfig},
+		{name: "deadline offset equal to request timeout", cfg: mesh.Config{RequestTimeoutKey: "250", DeadlineOffsetKey: "250"}, wantErr: ErrBadConfig},
+		{name: "deadline offset above request timeout", cfg: mesh.Config{RequestTimeoutKey: "250", DeadlineOffsetKey: "300"}, wantErr: ErrBadConfig},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -212,7 +227,7 @@ func TestNewClient_ConnectsWithName(t *testing.T) {
 	cfg[NameKey] = "billing-api"
 	c := testClient(t, cfg)
 
-	if got := c.Conn().Opts.Name; got != "billing-api" {
+	if got := c.Connection().Opts.Name; got != "billing-api" {
 		t.Fatalf("connection name %q, want billing-api", got)
 	}
 }

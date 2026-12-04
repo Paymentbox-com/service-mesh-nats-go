@@ -132,7 +132,7 @@ func TestStart_RetryAfterFailureDoesNotRaceEarlierHandlers(t *testing.T) {
 func TestStart_NamedGroupConsumerCreatedThenUpdated(t *testing.T) {
 	url := startServer(t)
 	stream := createStream(t, url, "EVENTS", "test.event")
-	md := map[string]string{StreamKey: "EVENTS", AckWaitKey: "10s"}
+	md := map[string]string{StreamKey: "EVENTS", AckWaitKey: "10000"}
 
 	r := startRuntime(t, testConfig(url), nil, []mesh.Subscriber{{Target: eventTarget, ConsumerGroup: "audit", Metadata: md, Handler: okSubscriber}})
 	cons, err := stream.Consumer(context.Background(), "audit")
@@ -146,7 +146,7 @@ func TestStart_NamedGroupConsumerCreatedThenUpdated(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	md[AckWaitKey] = "20s"
+	md[AckWaitKey] = "20000"
 	startRuntime(t, testConfig(url), nil, []mesh.Subscriber{{Target: eventTarget, ConsumerGroup: "audit", Metadata: md, Handler: okSubscriber}})
 	cons, err = stream.Consumer(context.Background(), "audit")
 	if err != nil {
@@ -170,7 +170,7 @@ func TestStart_CreateConsumerFalseUsesExistingConsumer(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := make(chan mesh.Message, 1)
-	md := map[string]string{StreamKey: "EVENTS", CreateConsumerKey: "false", AckWaitKey: "10s"}
+	md := map[string]string{StreamKey: "EVENTS", CreateConsumerKey: "false", AckWaitKey: "10000"}
 	startRuntime(t, testConfig(url), nil, []mesh.Subscriber{{Target: eventTarget, ConsumerGroup: "audit", Metadata: md, Handler: func(ctx context.Context, m mesh.Message) error {
 		got <- m
 		return nil
@@ -325,7 +325,7 @@ func TestConsume_AckPolicyDouble(t *testing.T) {
 	url := startServer(t)
 	stream := createStream(t, url, "EVENTS", "test.event")
 	var s countingSubscriber
-	md := map[string]string{StreamKey: "EVENTS", AckPolicyKey: "double", AckWaitKey: "500ms"}
+	md := map[string]string{StreamKey: "EVENTS", AckPolicyKey: "double", AckWaitKey: "500"}
 	startRuntime(t, testConfig(url), nil, []mesh.Subscriber{{Target: eventTarget, ConsumerGroup: "audit", Metadata: md, Handler: s.handle}})
 
 	publishEvents(t, url, 1)
@@ -340,7 +340,7 @@ func TestConsume_AckPolicyExplicit(t *testing.T) {
 	url := startServer(t)
 	stream := createStream(t, url, "EVENTS", "test.event")
 	var s countingSubscriber
-	md := map[string]string{StreamKey: "EVENTS", AckPolicyKey: "explicit", AckWaitKey: "500ms"}
+	md := map[string]string{StreamKey: "EVENTS", AckPolicyKey: "explicit", AckWaitKey: "500"}
 	startRuntime(t, testConfig(url), nil, []mesh.Subscriber{{Target: eventTarget, ConsumerGroup: "audit", Metadata: md, Handler: s.handle}})
 
 	publishEvents(t, url, 1)
@@ -536,7 +536,7 @@ func TestConsume_LateStartLogged(t *testing.T) {
 	}}
 	cfg := testConfig(url)
 	cfg[ConcurrencyKey] = "1"
-	md := map[string]string{StreamKey: "EVENTS", AckWaitKey: "200ms", MaxDeliverKey: "1"}
+	md := map[string]string{StreamKey: "EVENTS", AckWaitKey: "200", MaxDeliverKey: "1"}
 	startRuntime(t, cfg, nil, []mesh.Subscriber{hold, {Target: eventTarget, ConsumerGroup: "audit", Metadata: md, Handler: okSubscriber}}, WithLogger(slog.New(logs)))
 
 	c := testClient(t, testConfig(url))
@@ -576,7 +576,7 @@ func TestConsume_LateRedeliveryLogged(t *testing.T) {
 	var bCalls atomic.Int32
 	cfg := testConfig(url)
 	cfg[ConcurrencyKey] = "1"
-	md := map[string]string{StreamKey: "EVENTS", DeliverPolicyKey: "new", AckWaitKey: "200ms", MaxDeliverKey: "2"}
+	md := map[string]string{StreamKey: "EVENTS", DeliverPolicyKey: "new", AckWaitKey: "200", MaxDeliverKey: "2"}
 	startRuntime(t, cfg, nil, []mesh.Subscriber{{Target: eventTarget, ConsumerGroup: "audit", Metadata: md, Handler: func(ctx context.Context, m mesh.Message) error {
 		if string(m.Payload) != "b" {
 			return nil
@@ -644,7 +644,7 @@ func TestConsume_LateStartsWithinIntervalSkipped(t *testing.T) {
 	var handled atomic.Int32
 	cfg := testConfig(url)
 	cfg[ConcurrencyKey] = "1"
-	md := map[string]string{StreamKey: "EVENTS", AckPolicyKey: "explicit", AckWaitKey: "100ms", MaxDeliverKey: "1"}
+	md := map[string]string{StreamKey: "EVENTS", AckPolicyKey: "explicit", AckWaitKey: "100", MaxDeliverKey: "1"}
 	startRuntime(t, cfg, nil, []mesh.Subscriber{{Target: eventTarget, ConsumerGroup: "audit", Metadata: md, Handler: func(ctx context.Context, m mesh.Message) error {
 		time.Sleep(300 * time.Millisecond)
 		handled.Add(1)
@@ -777,8 +777,8 @@ func startServerHandle(t *testing.T) *server.Server {
 func startRuntimeAudit(t *testing.T, ns *server.Server, stream jetstream.Stream, logger *slog.Logger, h mesh.SubscriberHandler, disconnect bool) *Runtime {
 	t.Helper()
 	cfg := testConfig(ns.ClientURL())
-	cfg[PullExpiryKey] = "2s"
-	cfg[PullHeartbeatKey] = "1s"
+	cfg[PullExpiryKey] = "2000"
+	cfg[PullHeartbeatKey] = "1000"
 	md := map[string]string{StreamKey: "EVENTS"}
 	r := startRuntime(t, cfg, nil, []mesh.Subscriber{{Target: eventTarget, ConsumerGroup: "audit", Metadata: md, Handler: h}}, WithLogger(logger))
 	if disconnect {
@@ -943,7 +943,7 @@ func TestConsume_NakDelayDelaysRedelivery(t *testing.T) {
 	createStream(t, url, "EVENTS", "test.event")
 	var mu sync.Mutex
 	var times []time.Time
-	md := map[string]string{StreamKey: "EVENTS", NakDelayKey: "250ms"}
+	md := map[string]string{StreamKey: "EVENTS", NakDelayKey: "250"}
 	startRuntime(t, testConfig(url), nil, []mesh.Subscriber{{Target: eventTarget, ConsumerGroup: "audit", Metadata: md, Handler: func(ctx context.Context, m mesh.Message) error {
 		mu.Lock()
 		defer mu.Unlock()
@@ -976,7 +976,7 @@ func TestConsume_DeliveryMetadata(t *testing.T) {
 		ok       bool
 	}
 	seen := make(chan seenDelivery, 1)
-	md := map[string]string{StreamKey: "EVENTS", AckWaitKey: "10s"}
+	md := map[string]string{StreamKey: "EVENTS", AckWaitKey: "10000"}
 	startRuntime(t, testConfig(url), nil, []mesh.Subscriber{{Target: eventTarget, ConsumerGroup: "audit", Metadata: md, Handler: func(ctx context.Context, m mesh.Message) error {
 		d, ok := ctx.Deadline()
 		seen <- seenDelivery{md: m.Metadata, deadline: d, ok: ok}
@@ -1005,16 +1005,16 @@ func TestConsume_DeliveryMetadata(t *testing.T) {
 			t.Errorf("%s = %q, want %q", k, got.md[k], v)
 		}
 	}
-	stored, err := time.Parse(time.RFC3339Nano, got.md[TimestampMetadataKey])
+	stored, err := time.Parse(timestampLayout, got.md[TimestampMetadataKey])
 	if err != nil || stored.Before(published.Add(-time.Second)) || stored.After(time.Now()) {
 		t.Errorf("%s = %q, want the time of the publish", TimestampMetadataKey, got.md[TimestampMetadataKey])
 	}
-	deadline, err := time.Parse(time.RFC3339Nano, got.md[mesh.DeadlineKey])
+	deadline, err := time.Parse(timestampLayout, got.md[mesh.DeadlineKey])
 	if err != nil || deadline.Before(published.Add(10*time.Second)) || deadline.After(time.Now().Add(10*time.Second)) {
 		t.Errorf("%s = %q, want 10s after delivery", mesh.DeadlineKey, got.md[mesh.DeadlineKey])
 	}
-	if !got.ok || got.deadline.Format(time.RFC3339Nano) != got.md[mesh.DeadlineKey] {
-		t.Errorf("context deadline %s, want %s", got.deadline.Format(time.RFC3339Nano), got.md[mesh.DeadlineKey])
+	if want := got.deadline.UTC().Format(timestampLayout); !got.ok || want != got.md[mesh.DeadlineKey] {
+		t.Errorf("context deadline %s, want %s", want, got.md[mesh.DeadlineKey])
 	}
 }
 
@@ -1138,7 +1138,7 @@ func TestPublish_RequestTimeoutBoundsJetStreamPublish(t *testing.T) {
 	c := testClient(t, testConfig(url))
 
 	start := time.Now()
-	err = c.Publish(context.Background(), mesh.Message{Target: eventTarget}, map[string]string{StreamKey: "NOPE", RequestTimeoutKey: "200ms"})
+	err = c.Publish(context.Background(), mesh.Message{Target: eventTarget}, map[string]string{StreamKey: "NOPE", RequestTimeoutKey: "200"})
 	if !errors.Is(err, natsio.ErrTimeout) || time.Since(start) > time.Second {
 		t.Fatalf("want natsio.ErrTimeout after about 200ms, got %v after %s", err, time.Since(start))
 	}
@@ -1235,7 +1235,7 @@ func TestConsume_DeadlineUsesBackoffEntry(t *testing.T) {
 	url := startServer(t)
 	createStream(t, url, "EVENTS", "test.event")
 	seen := make(chan map[string]string, 1)
-	md := map[string]string{StreamKey: "EVENTS", BackoffKey: "1s,5s", MaxDeliverKey: "3"}
+	md := map[string]string{StreamKey: "EVENTS", BackoffKey: "1000,5000", MaxDeliverKey: "3"}
 	startRuntime(t, testConfig(url), nil, []mesh.Subscriber{{Target: eventTarget, ConsumerGroup: "audit", Metadata: md, Handler: func(ctx context.Context, m mesh.Message) error {
 		seen <- m.Metadata
 		return nil
@@ -1249,7 +1249,7 @@ func TestConsume_DeadlineUsesBackoffEntry(t *testing.T) {
 	case <-time.After(testWait):
 		t.Fatal("subscriber did not receive the message")
 	}
-	deadline, err := time.Parse(time.RFC3339Nano, got[mesh.DeadlineKey])
+	deadline, err := time.Parse(timestampLayout, got[mesh.DeadlineKey])
 	if err != nil {
 		t.Fatalf("%s = %q: %v", mesh.DeadlineKey, got[mesh.DeadlineKey], err)
 	}
@@ -1332,17 +1332,18 @@ func TestConsume_AckPolicyExplicitDoesNotWait(t *testing.T) {
 }
 
 func TestStop_NaksMessagesBufferedWhenTheDrainEnds(t *testing.T) {
-	// With one handler slot, one message is running and one waits for the
-	// slot when the drain ends. The other three are still in nats.go's buffer
-	// and reach the runtime only after the drain has ended.
+	// With two handler slots, two messages are running when the drain ends.
+	// The subscriber then pulls two more, which is all it may have owed. One
+	// waits for a slot, and the other is still in nats.go's buffer and
+	// reaches the runtime only after the drain has ended.
 	url := startServer(t)
 	createStream(t, url, "EVENTS", "test.event")
 	logs := &logRecords{}
-	entered := make(chan struct{}, 5)
+	entered := make(chan struct{}, 4)
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	cfg := testConfig(url)
-	cfg[ConcurrencyKey] = "1"
+	cfg[ConcurrencyKey] = "2"
 	r := startRuntime(t, cfg, nil, []mesh.Subscriber{{Target: eventTarget, ConsumerGroup: "audit", Metadata: map[string]string{StreamKey: "EVENTS"}, Handler: func(ctx context.Context, m mesh.Message) error {
 		entered <- struct{}{}
 		<-release
@@ -1350,14 +1351,15 @@ func TestStop_NaksMessagesBufferedWhenTheDrainEnds(t *testing.T) {
 	}}}, WithLogger(slog.New(logs)))
 
 	c := testClient(t, testConfig(url))
-	for i := 1; i <= 5; i++ {
+	for i := 1; i <= 4; i++ {
 		msg := mesh.Message{Target: eventTarget, Metadata: map[string]string{mesh.MessageIDKey: fmt.Sprintf("m%d", i)}}
 		if err := c.Publish(context.Background(), msg, map[string]string{StreamKey: "EVENTS"}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	<-entered
-	time.Sleep(200 * time.Millisecond) // let the other four reach the client
+	<-entered
+	time.Sleep(200 * time.Millisecond) // let the other two reach the client
 
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
@@ -1370,8 +1372,8 @@ func TestStop_NaksMessagesBufferedWhenTheDrainEnds(t *testing.T) {
 	for _, w := range warnings {
 		ids[w["message_id"].String()] = true
 	}
-	if len(warnings) != 5 || len(ids) != 5 {
-		t.Fatalf("logged %d warnings for %d messages, want one for each of 5", len(warnings), len(ids))
+	if len(warnings) != 4 || len(ids) != 4 {
+		t.Fatalf("logged %d warnings for %d messages, want one for each of 4", len(warnings), len(ids))
 	}
 }
 
@@ -1418,50 +1420,28 @@ func TestStart_FailureStopsEarlierConsumers(t *testing.T) {
 	}
 }
 
-// With one handler slot and a handler that never returns, the consumer stops
-// receiving once the first pull's messages are delivered, so the unacked
-// count is the pull size in effect.
-func TestConsume_PullMaxMessages(t *testing.T) {
-	tests := []struct {
-		name       string
-		config     string
-		subscriber string
-		want       int
-	}{
-		{name: "nats.go default", want: 20},
-		{name: "subscriber", subscriber: "3", want: 3},
-		{name: "runtime config", config: "3", want: 3},
-		{name: "subscriber over runtime config", config: "3", subscriber: "5", want: 5},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			url := startServer(t)
-			stream := createStream(t, url, "EVENTS", "test.event")
-			cfg := testConfig(url)
-			cfg[ConcurrencyKey] = "1"
-			if tt.config != "" {
-				cfg[PullMaxMessagesKey] = tt.config
-			}
-			md := map[string]string{StreamKey: "EVENTS"}
-			if tt.subscriber != "" {
-				md[PullMaxMessagesKey] = tt.subscriber
-			}
-			release := make(chan struct{})
-			startRuntime(t, cfg, nil, []mesh.Subscriber{{Target: eventTarget, ConsumerGroup: "audit", Metadata: md, Handler: func(ctx context.Context, m mesh.Message) error {
-				select {
-				case <-release:
-				case <-ctx.Done():
-				}
-				return nil
-			}}})
-			t.Cleanup(func() { close(release) }) // runs before Stop, so the drain finishes
+// With handlers that never return, concurrency handlers run and the
+// subscriber then pulls until concurrency more messages are owed, so the
+// unacked count is twice concurrency, and the fifth message is never pulled.
+func TestConsume_PullsSizedByConcurrency(t *testing.T) {
+	url := startServer(t)
+	stream := createStream(t, url, "EVENTS", "test.event")
+	cfg := testConfig(url)
+	cfg[ConcurrencyKey] = "2"
+	release := make(chan struct{})
+	startRuntime(t, cfg, nil, []mesh.Subscriber{{Target: eventTarget, ConsumerGroup: "audit", Metadata: map[string]string{StreamKey: "EVENTS"}, Handler: func(ctx context.Context, m mesh.Message) error {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil
+	}}})
+	t.Cleanup(func() { close(release) }) // runs before Stop, so the drain finishes
 
-			publishEvents(t, url, 20)
-			waitFor(t, func() bool { return ackPending(t, stream, "audit") > 0 })
-			time.Sleep(300 * time.Millisecond) // give deliveries past the pull size time to show up
-			if got := ackPending(t, stream, "audit"); got != tt.want {
-				t.Fatalf("%d messages unacked, want %d", got, tt.want)
-			}
-		})
+	publishEvents(t, url, 5)
+	waitFor(t, func() bool { return ackPending(t, stream, "audit") > 0 })
+	time.Sleep(300 * time.Millisecond) // give deliveries past the owed limit time to show up
+	if got := ackPending(t, stream, "audit"); got != 4 {
+		t.Fatalf("%d messages unacked, want 4: 2 running and 2 owed", got)
 	}
 }

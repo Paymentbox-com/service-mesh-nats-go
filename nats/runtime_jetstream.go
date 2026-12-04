@@ -50,7 +50,7 @@ func (r *Runtime) serveJetStream(d *delivery) {
 		deliveryMetadata(in.Metadata, meta)
 		if c.acks {
 			deadline := c.deadline(d.arrival, meta.NumDelivered)
-			in.Metadata[mesh.DeadlineKey] = deadline.Format(time.RFC3339Nano)
+			in.Metadata[mesh.DeadlineKey] = timestamp(deadline)
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithDeadline(ctx, deadline)
 			defer cancel()
