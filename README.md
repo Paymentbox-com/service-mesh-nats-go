@@ -1,5 +1,8 @@
 # service-mesh-nats-go
 
+> This repository has moved to [service-mesh-nats/go](https://github.com/Paymentbox-com/service-mesh-nats/tree/main/go) and is archived. The module is now
+> `github.com/Paymentbox-com/service-mesh-nats/go`, and its releases are tagged `go/vX.Y.Z`.
+
 This library implements the Service Mesh API Specification v0.5.0.
 
 This library implements the Service Mesh NATS API Specification v0.3.0.
